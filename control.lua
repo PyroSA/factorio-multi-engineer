@@ -31,8 +31,11 @@ for _, p in ipairs(PLANETS) do PLANET_BY_NAME[p.name] = p end
 local UI_BUTTON_NAME = "me_toggle_button"
 local UI_FRAME_NAME = "me_switcher_frame"
 local UI_PLANET_BTN_PREFIX = "me_planet_btn_"
+local GLEBA_CONFIRM_FRAME_NAME = "me_gleba_confirm_frame"
+local GLEBA_CONFIRM_ACCEPT_NAME = "me_gleba_confirm_accept"
+local GLEBA_CONFIRM_CANCEL_NAME = "me_gleba_confirm_cancel"
 local LINK_ID_OFFSET = 10000
-local LANDING_REVEAL_RADIUS = 20 * 32
+local LANDING_REVEAL_RADIUS = 10 * 32
 
 -- ============================================================================
 -- Storage Initialization
@@ -49,6 +52,7 @@ local function ensure_storage()
   storage.linked_pods_spawned     = storage.linked_pods_spawned     or {}
   storage.pending_freeze          = storage.pending_freeze          or {}
   storage.saved_roboport_enabled  = storage.saved_roboport_enabled  or {}
+  storage.gleba_confirmation_done = storage.gleba_confirmation_done or {}
 end
 
 local function ptable(t, k)
@@ -659,6 +663,56 @@ local function start_pod_landing(player, planet_name, surface, pos, force)
   }
 end
 
+local function close_gleba_confirmation(player)
+  local frame = player.gui.screen[GLEBA_CONFIRM_FRAME_NAME]
+  if not (frame and frame.valid) then return end
+  if player.opened == frame then player.opened = nil end
+  if frame.valid then frame.destroy() end
+end
+
+local function show_gleba_confirmation(player)
+  local frame = player.gui.screen[GLEBA_CONFIRM_FRAME_NAME]
+  if frame and frame.valid then
+    player.opened = frame
+    return
+  end
+
+  frame = player.gui.screen.add({
+    type = "frame",
+    name = GLEBA_CONFIRM_FRAME_NAME,
+    caption = { "gui.me-gleba-confirm-title" },
+    direction = "vertical"
+  })
+  frame.add({
+    type = "label",
+    caption = { "gui.me-gleba-confirm-message" }
+  })
+  local buttons = frame.add({ type = "flow", direction = "horizontal" })
+  buttons.add({
+    type = "button",
+    name = GLEBA_CONFIRM_ACCEPT_NAME,
+    caption = { "gui.me-gleba-confirm-accept" }
+  })
+  buttons.add({
+    type = "button",
+    name = GLEBA_CONFIRM_CANCEL_NAME,
+    caption = { "gui.me-gleba-confirm-cancel" }
+  })
+  frame.force_auto_center()
+  player.opened = frame
+end
+
+local function force_has_visited_gleba(force)
+  for player_index, engineers in pairs(storage.player_engineers) do
+    local player = game.get_player(player_index)
+    local char = engineers.gleba
+    if player and player.valid and player.force == force and char and char.valid then
+      return true
+    end
+  end
+  return false
+end
+
 -- ============================================================================
 -- Core Switching Logic
 -- ============================================================================
@@ -668,6 +722,18 @@ local function switch_to_planet(player, planet_name)
   if storage.landing_anims[player.index] then return end
   local force = restore_player_force(player)
   if not (force and force.valid) then return end
+
+  if planet_name == "gleba" and not storage.gleba_confirmation_done[force.name] then
+    local physical_surface = player.physical_surface
+    if physical_surface and physical_surface.name == "gleba" then
+      storage.gleba_confirmation_done[force.name] = true
+    elseif force_has_visited_gleba(force) then
+      storage.gleba_confirmation_done[force.name] = true
+    else
+      show_gleba_confirmation(player)
+      return
+    end
+  end
 
   -- Immediate-switch guard: capture starting loadout before leaving tick 2
   local current_char = get_player_character(player)
@@ -848,12 +914,29 @@ script.on_event(defines.events.on_gui_click, function(event)
   local player = game.get_player(event.player_index)
   if not player then return end
 
-  if elem.name == UI_BUTTON_NAME then
+  if elem.name == GLEBA_CONFIRM_ACCEPT_NAME then
+    close_gleba_confirmation(player)
+    local force = restore_player_force(player)
+    if force and force.valid then
+      storage.gleba_confirmation_done[force.name] = true
+      switch_to_planet(player, "gleba")
+    end
+  elseif elem.name == GLEBA_CONFIRM_CANCEL_NAME then
+    close_gleba_confirmation(player)
+  elseif elem.name == UI_BUTTON_NAME then
     storage.gui_open[player.index] = not storage.gui_open[player.index]
     update_switcher_ui(player)
   elseif elem.name:sub(1, #UI_PLANET_BTN_PREFIX) == UI_PLANET_BTN_PREFIX then
     local planet_name = elem.name:sub(#UI_PLANET_BTN_PREFIX + 1)
     switch_to_planet(player, planet_name)
+  end
+end)
+
+script.on_event(defines.events.on_gui_closed, function(event)
+  local player = game.get_player(event.player_index)
+  local elem = event.element
+  if player and player.valid and elem and elem.valid and elem.name == GLEBA_CONFIRM_FRAME_NAME then
+    if elem.valid then elem.destroy() end
   end
 end)
 
