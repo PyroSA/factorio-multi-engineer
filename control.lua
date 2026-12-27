@@ -1,0 +1,1030 @@
+-- control.lua
+local mod_gui = require("mod-gui")
+
+-- ============================================================================
+-- Configuration
+-- ============================================================================
+local CONFIG = {
+  PARK_AND_FREEZE = true,
+  KEEP_DRONES_ACTIVE = true,
+  STASH_DEFENSE_LASERS = true,
+  LANDING_ANIMATION = "pod", -- "pod" | "none"
+  COPY_STARTING_LOADOUT = true,
+  USE_FALLBACK_IF_NO_SNAPSHOT = true,
+
+  -- Drop-pod animation timing (ticks)
+  IMPACT_TICK = 95,
+  END_TICK = 145
+}
+
+local PLANETS = {
+  { name = "nauvis",   label = "Nauvis" },
+  { name = "vulcanus", label = "Vulcanus" },
+  { name = "fulgora",  label = "Fulgora" },
+  { name = "gleba",    label = "Gleba" },
+  { name = "aquilo",   label = "Aquilo" }
+}
+
+local PLANET_BY_NAME = {}
+for _, p in ipairs(PLANETS) do PLANET_BY_NAME[p.name] = p end
+
+local UI_BUTTON_NAME = "me_toggle_button"
+local UI_FRAME_NAME = "me_switcher_frame"
+local UI_PLANET_BTN_PREFIX = "me_planet_btn_"
+local LINK_ID_OFFSET = 10000
+local LANDING_REVEAL_RADIUS = 20 * 32
+
+-- ============================================================================
+-- Storage Initialization
+-- ============================================================================
+local function ensure_storage()
+  storage.player_engineers        = storage.player_engineers        or {}
+  storage.gui_open                = storage.gui_open                or {}
+  storage.parked_tags             = storage.parked_tags             or {}
+  storage.landing_anims           = storage.landing_anims           or {}
+  storage.stashed_defenses        = storage.stashed_defenses        or {}
+  storage.starting_loadouts       = storage.starting_loadouts       or {}
+  storage.awaiting_initial_loadout = storage.awaiting_initial_loadout or {}
+  storage.snapshot_due            = storage.snapshot_due            or {}
+  storage.linked_pods_spawned     = storage.linked_pods_spawned     or {}
+  storage.pending_freeze          = storage.pending_freeze          or {}
+  storage.saved_roboport_enabled  = storage.saved_roboport_enabled  or {}
+end
+
+local function ptable(t, k)
+  if not t[k] then t[k] = {} end
+  return t[k]
+end
+
+-- ============================================================================
+-- Helpers
+-- ============================================================================
+local function get_player_character(player)
+  if not (player and player.valid) then return nil end
+  local char = player.character or player.cutscene_character
+  if char and char.valid then return char end
+  return nil
+end
+
+local function restore_player_force(player)
+  if not (player and player.valid) then return nil end
+  local force = player.force
+  if force == game.forces.neutral then
+    force = game.forces.player
+    if force then
+      player.force = force
+      local char = player.character or player.cutscene_character
+      if char and char.valid and char.force == game.forces.neutral then
+        char.force = force
+      end
+    end
+  end
+  return force
+end
+
+local function get_planet_sprite(planet_name)
+  local sp1 = "space-location/" .. planet_name
+  if helpers.is_valid_sprite_path(sp1) then return sp1 end
+  local sp2 = "planet/" .. planet_name
+  if helpers.is_valid_sprite_path(sp2) then return sp2 end
+  return "utility/questionmark"
+end
+
+local function get_evolution_tooltip(player, planet_name)
+  if planet_name == "vulcanus" then
+    return "Enemies: Fixed-tier Demolishers (no evolution)"
+  elseif planet_name == "fulgora" or planet_name == "aquilo" then
+    return "Enemies: None"
+  end
+
+  local surface = game.surfaces[planet_name]
+  if not surface then
+    return "Evolution: 0.0% (not started — spawns on first landing)"
+  end
+
+  local force = player.force
+  local total = force.get_evolution_factor(surface) * 100
+  local t_pct = force.get_evolution_factor_by_time(surface) * 100
+  local p_pct = force.get_evolution_factor_by_pollution(surface) * 100
+  local s_pct = force.get_evolution_factor_by_killing_spawners(surface) * 100
+
+  if planet_name == "gleba" then
+    return string.format(
+      "Evolution: %.1f%% (Time %.1f%%, Spores %.1f%%, Egg rafts %.1f%%)",
+      total, t_pct, p_pct, s_pct
+    )
+  end
+  return string.format(
+    "Evolution: %.1f%% (Time %.1f%%, Pollution %.1f%%, Spawners %.1f%%)",
+    total, t_pct, p_pct, s_pct
+  )
+end
+
+local function unlock_planet_discovery(force, planet_name)
+  if not (force and force.valid) then return end
+  local discovery = force.technologies["planet-discovery-" .. planet_name]
+  if discovery and discovery.valid and not discovery.researched then
+    discovery.researched = true
+  end
+end
+
+local function ensure_surface(planet_name, force)
+  local surface = game.surfaces[planet_name]
+  if not surface then
+    local planet = game.planets[planet_name]
+    if not planet then return nil end
+    surface = planet.create_surface()
+  end
+  if force and force.valid then
+    unlock_planet_discovery(force, planet_name)
+    if not force.is_space_location_unlocked(planet_name) then
+      pcall(function() force.unlock_space_location(planet_name) end)
+    end
+  end
+  return surface
+end
+
+local function find_spawn_position(surface)
+  local center = { x = 0, y = 0 }
+  local attempts = {
+    { chunks = 3, search = 48,  step = 1 },
+    { chunks = 5, search = 96,  step = 1 },
+    { chunks = 8, search = 160, step = 2 }
+  }
+  for _, att in ipairs(attempts) do
+    surface.request_to_generate_chunks(center, att.chunks)
+    surface.force_generate_chunk_requests()
+    local pos = surface.find_non_colliding_position("character", center, att.search, att.step)
+    if pos then return pos end
+  end
+  log("Multi-Engineer: could not find non-colliding spawn position on " .. surface.name .. "; falling back to origin.")
+  return center
+end
+
+-- ============================================================================
+-- Linked Crashed Pod (cross-surface shared inventory)
+-- ============================================================================
+local function get_link_id(force)
+  if not (force and force.valid) then return nil end
+  return LINK_ID_OFFSET + force.index
+end
+
+local function configure_linked_pod(pod)
+  if not (pod and pod.valid and pod.name == "me-linked-crashed-pod") then return end
+  pod.destructible = false
+  if pod.force and pod.force.valid then
+    pod.link_id = get_link_id(pod.force)
+  end
+end
+
+local function normalize_linked_pods()
+  for _, surface in pairs(game.surfaces) do
+    if surface.valid then
+      for _, pod in ipairs(surface.find_entities_filtered({ name = "me-linked-crashed-pod" })) do
+        configure_linked_pod(pod)
+      end
+    end
+  end
+end
+
+local function spawn_linked_pod_on_surface(surface, force, near_pos)
+  if not (surface and surface.valid and force and force.valid) then return end
+  local key = force.name .. ":" .. surface.name
+  if storage.linked_pods_spawned[key] then return end
+
+  local origin = near_pos or { x = 0, y = 0 }
+  local pos = surface.find_non_colliding_position("me-linked-crashed-pod", origin, 24, 1)
+    or surface.find_non_colliding_position("me-linked-crashed-pod", origin, 48, 1)
+  if not pos then
+    log("Multi-Engineer: could not find space for linked pod on " .. surface.name .. "; will retry later.")
+    return
+  end
+  local pod = surface.create_entity({
+    name = "me-linked-crashed-pod",
+    position = pos,
+    force = force,
+    raise_built = false
+  })
+  if pod and pod.valid then
+    configure_linked_pod(pod)
+    storage.linked_pods_spawned[key] = true
+  end
+end
+
+local function register_initial_character(player, char)
+  if not (player and player.valid and char and char.valid) then return end
+  local pname = char.surface and char.surface.name or nil
+  if pname and PLANET_BY_NAME[pname] then
+    local engineers = ptable(storage.player_engineers, player.index)
+    if not (engineers[pname] and engineers[pname].valid) then
+      engineers[pname] = char
+    end
+  end
+  if pname == "nauvis" then
+    spawn_linked_pod_on_surface(char.surface, player.force, char.position)
+  end
+end
+
+-- ============================================================================
+-- Starting Loadout Snapshotting & Cloning
+-- ============================================================================
+local function snapshot_loadout(player, char)
+  if not (char and char.valid) then return nil end
+  local data = { guns = {}, ammo = {}, main = {}, armor = nil }
+
+  -- Armor + equipment grid
+  local armor_inv = char.get_inventory(defines.inventory.character_armor)
+  if armor_inv and armor_inv.valid and not armor_inv.is_empty() then
+    local stack = armor_inv[1]
+    if stack and stack.valid_for_read then
+      data.armor = {
+        name = stack.name,
+        quality = stack.quality and stack.quality.name or "normal",
+        equipment = {}
+      }
+      if stack.grid and stack.grid.valid then
+        for _, eq in pairs(stack.grid.equipment) do
+          table.insert(data.armor.equipment, {
+            name = eq.name,
+            quality = eq.quality and eq.quality.name or "normal",
+            position = { x = eq.position.x, y = eq.position.y },
+            energy = eq.energy
+          })
+        end
+      end
+    end
+  end
+
+  local function capture_inv(inv_id, target)
+    local inv = char.get_inventory(inv_id)
+    if not (inv and inv.valid) then return end
+    for i = 1, #inv do
+      local s = inv[i]
+      if s and s.valid_for_read then
+        if not (s.is_blueprint or s.is_blueprint_book or s.is_deconstruction_item or s.is_upgrade_item) then
+          table.insert(target, {
+            name = s.name,
+            count = s.count,
+            quality = s.quality and s.quality.name or "normal"
+          })
+        end
+      end
+    end
+  end
+
+  capture_inv(defines.inventory.character_guns, data.guns)
+  capture_inv(defines.inventory.character_ammo, data.ammo)
+  capture_inv(defines.inventory.character_main, data.main)
+
+  storage.starting_loadouts[player.index] = data
+  player.print("Multi-Engineer: Saved current loadout as template for unvisited planets.")
+  return data
+end
+
+local function apply_fallback_kit(char)
+  local items = {
+    { name = "pistol", count = 1 },
+    { name = "firearm-magazine", count = 10 },
+    { name = "iron-plate", count = 8 },
+    { name = "wood", count = 1 },
+    { name = "burner-mining-drill", count = 1 },
+    { name = "stone-furnace", count = 1 }
+  }
+  for _, it in ipairs(items) do
+    char.insert(it)
+  end
+end
+
+local function apply_loadout(player, char)
+  if not (char and char.valid) then return end
+  if not CONFIG.COPY_STARTING_LOADOUT then return end
+
+  local data = storage.starting_loadouts[player.index]
+  if not data then
+    if CONFIG.USE_FALLBACK_IF_NO_SNAPSHOT then
+      apply_fallback_kit(char)
+    end
+    return
+  end
+
+  -- Equip armor first so bonus inventory slots exist
+  if data.armor then
+    local armor_inv = char.get_inventory(defines.inventory.character_armor)
+    if armor_inv and armor_inv.valid then
+      armor_inv.insert({ name = data.armor.name, count = 1, quality = data.armor.quality })
+      local stack = armor_inv[1]
+      if stack and stack.valid_for_read and stack.grid and stack.grid.valid then
+        for _, eq_data in ipairs(data.armor.equipment) do
+          local eq = stack.grid.put({
+            name = eq_data.name,
+            quality = eq_data.quality,
+            position = eq_data.position
+          })
+          if eq and eq.valid and eq_data.energy then
+            eq.energy = math.min(eq_data.energy, eq.max_energy)
+          end
+        end
+      end
+    end
+  end
+
+  local function insert_list(inv_id, list)
+    local inv = char.get_inventory(inv_id)
+    if not (inv and inv.valid) then return end
+    for _, it in ipairs(list) do
+      local stack = { name = it.name, count = it.count, quality = it.quality }
+      local inserted = inv.insert(stack)
+      local remaining = it.count - inserted
+      if remaining > 0 then
+        stack.count = remaining
+        remaining = remaining - char.insert(stack)
+      end
+      if remaining > 0 then
+        stack.count = remaining
+        char.surface.spill_item_stack({
+          position = char.position,
+          stack = stack,
+          enable_looted = true,
+          force = char.force
+        })
+      end
+    end
+  end
+
+  insert_list(defines.inventory.character_guns, data.guns)
+  insert_list(defines.inventory.character_ammo, data.ammo)
+  insert_list(defines.inventory.character_main, data.main)
+end
+
+-- ============================================================================
+-- Stashing / Restoring Defense Lasers
+-- ============================================================================
+local function stash_defenses(player_index, planet_name, char)
+  if not (CONFIG.STASH_DEFENSE_LASERS and char and char.valid) then return end
+  local armor_inv = char.get_inventory(defines.inventory.character_armor)
+  if not (armor_inv and armor_inv.valid and not armor_inv.is_empty()) then return end
+  local stack = armor_inv[1]
+  if not (stack and stack.valid_for_read and stack.grid and stack.grid.valid) then return end
+
+  local stashed = {}
+  local to_remove = {}
+  for _, eq in pairs(stack.grid.equipment) do
+    if eq.type == "active-defense-equipment" then
+      table.insert(stashed, {
+        name = eq.name,
+        quality = eq.quality and eq.quality.name or "normal",
+        position = { x = eq.position.x, y = eq.position.y },
+        energy = eq.energy
+      })
+      table.insert(to_remove, eq)
+    end
+  end
+
+  for _, eq in ipairs(to_remove) do
+    stack.grid.take({ equipment = eq })
+  end
+
+  if #stashed > 0 then
+    ptable(storage.stashed_defenses, player_index)[planet_name] = stashed
+  end
+end
+
+local function restore_defenses(player_index, planet_name, char)
+  local by_planet = storage.stashed_defenses[player_index]
+  if not (by_planet and by_planet[planet_name] and char and char.valid) then return end
+  local stashed = by_planet[planet_name]
+  by_planet[planet_name] = nil
+
+  local armor_inv = char.get_inventory(defines.inventory.character_armor)
+  local grid = nil
+  if armor_inv and armor_inv.valid and not armor_inv.is_empty() then
+    local stack = armor_inv[1]
+    if stack and stack.valid_for_read then grid = stack.grid end
+  end
+
+  for _, eq_data in ipairs(stashed) do
+    local placed = nil
+    if grid and grid.valid then
+      placed = grid.put({ name = eq_data.name, quality = eq_data.quality, position = eq_data.position })
+      if not placed then
+        placed = grid.put({ name = eq_data.name, quality = eq_data.quality })
+      end
+      if placed and placed.valid and eq_data.energy then
+        placed.energy = math.min(eq_data.energy, placed.max_energy)
+      end
+    end
+    if not placed then
+      local inserted = char.insert({ name = eq_data.name, count = 1, quality = eq_data.quality })
+      if inserted == 0 then
+        char.surface.spill_item_stack({
+          position = char.position,
+          stack = { name = eq_data.name, count = 1, quality = eq_data.quality },
+          enable_looted = true,
+          force = char.force
+        })
+      end
+    end
+  end
+end
+
+-- ============================================================================
+-- Parking Tags
+-- ============================================================================
+local function remove_parked_tag(player_index, planet_name)
+  local tags = storage.parked_tags[player_index]
+  if tags and tags[planet_name] then
+    if tags[planet_name].valid then tags[planet_name].destroy() end
+    tags[planet_name] = nil
+  end
+end
+
+local function add_parked_tag(player, planet_name, char, force)
+  remove_parked_tag(player.index, planet_name)
+  local pdata = PLANET_BY_NAME[planet_name]
+  local label = "Parked (" .. (pdata and pdata.label or planet_name) .. ")"
+  local tag = force.add_chart_tag(char.surface, {
+    position = char.position,
+    text = label,
+    icon = { type = "entity", name = "character" }
+  })
+  if tag then
+    ptable(storage.parked_tags, player.index)[planet_name] = tag
+  end
+end
+
+-- ============================================================================
+-- Park / Unpark
+-- ============================================================================
+local function has_active_personal_robots(char)
+  if not (char and char.valid) then return false end
+  local cell = char.logistic_cell
+  if not (cell and cell.valid and cell.mobile) then return false end
+  local net = cell.logistic_network
+  if net and net.valid then
+    return #net.construction_robots > 0
+  end
+  return false
+end
+
+local function freeze_character(char)
+  if not (char and char.valid) then return end
+  char.force = game.forces.neutral
+end
+
+local function clear_pending_freeze(player_index, planet_name)
+  local pf = storage.pending_freeze[player_index]
+  if pf then
+    pf[planet_name] = nil
+    if not next(pf) then storage.pending_freeze[player_index] = nil end
+  end
+end
+
+local function park_character(player, planet_name, char, force)
+  if not (char and char.valid) then return end
+  if CONFIG.PARK_AND_FREEZE then
+    char.destructible = false
+    char.operable = false
+
+    local has_bots = CONFIG.KEEP_DRONES_ACTIVE and has_active_personal_robots(char)
+    local saved = ptable(storage.saved_roboport_enabled, player.index)
+    if saved[planet_name] == nil then
+      saved[planet_name] = char.allow_dispatching_robots
+    end
+    char.allow_dispatching_robots = false
+
+    if has_bots then
+      -- Keep on player's force until deployed personal robots finish and dock
+      char.force = force
+      ptable(storage.pending_freeze, player.index)[planet_name] = true
+    else
+      clear_pending_freeze(player.index, planet_name)
+      freeze_character(char)
+    end
+  end
+  stash_defenses(player.index, planet_name, char)
+  add_parked_tag(player, planet_name, char, force)
+end
+
+local function unpark_character(player, planet_name, char, force)
+  if not (char and char.valid) then return end
+  clear_pending_freeze(player.index, planet_name)
+  char.destructible = true
+  char.operable = true
+  char.force = force
+
+  local saved = storage.saved_roboport_enabled[player.index]
+  if saved and saved[planet_name] ~= nil then
+    char.allow_dispatching_robots = saved[planet_name]
+    saved[planet_name] = nil
+    if not next(saved) then storage.saved_roboport_enabled[player.index] = nil end
+  end
+
+  remove_parked_tag(player.index, planet_name)
+  restore_defenses(player.index, planet_name, char)
+end
+
+-- ============================================================================
+-- UI (mod_gui)
+-- ============================================================================
+local function update_switcher_ui(player)
+  local frame_flow = mod_gui.get_frame_flow(player)
+  local frame = frame_flow[UI_FRAME_NAME]
+  local is_open = storage.gui_open[player.index]
+
+  if not is_open then
+    if frame and frame.valid then frame.destroy() end
+    return
+  end
+
+  if not (frame and frame.valid) then
+    frame = frame_flow.add({
+      type = "frame",
+      name = UI_FRAME_NAME,
+      direction = "horizontal",
+      style = mod_gui.frame_style
+    })
+  end
+
+  local active_planet = player.physical_surface and player.physical_surface.name or nil
+  for _, p in ipairs(PLANETS) do
+    local bname = UI_PLANET_BTN_PREFIX .. p.name
+    local btn = frame[bname]
+    local caption = "[img=" .. get_planet_sprite(p.name) .. "] " .. p.label
+    local tooltip = get_evolution_tooltip(player, p.name)
+    local toggled = (active_planet == p.name)
+
+    if btn and btn.valid then
+      if btn.tooltip ~= tooltip then btn.tooltip = tooltip end
+      if btn.toggled ~= toggled then btn.toggled = toggled end
+    else
+      frame.add({
+        type = "button",
+        name = bname,
+        caption = caption,
+        tooltip = tooltip,
+        toggled = toggled,
+        style = mod_gui.button_style
+      })
+    end
+  end
+end
+
+local function build_toggle_button(player)
+  local button_flow = mod_gui.get_button_flow(player)
+  if not button_flow[UI_BUTTON_NAME] then
+    button_flow.add({
+      type = "sprite-button",
+      name = UI_BUTTON_NAME,
+      sprite = "entity/character",
+      tooltip = "Multi-Engineer Planet Switcher (Ctrl+Alt+E)",
+      style = mod_gui.button_style
+    })
+  end
+end
+
+-- ============================================================================
+-- Drop-Pod First-Landing Animation
+-- ============================================================================
+local function attach_to_character(player, char)
+  if not (player and player.valid and char and char.valid) then return end
+  -- Detach first so teleport only moves the camera, never the previous planet's engineer
+  if player.controller_type ~= defines.controllers.spectator then
+    player.set_controller({ type = defines.controllers.spectator })
+  end
+  if player.surface ~= char.surface then
+    player.teleport(char.position, char.surface)
+  end
+  player.set_controller({ type = defines.controllers.character, character = char })
+end
+
+local function finish_landing_anim(player_index, anim)
+  if anim.pod_obj and anim.pod_obj.valid then anim.pod_obj.destroy() end
+  if anim.shadow_obj and anim.shadow_obj.valid then anim.shadow_obj.destroy() end
+  storage.landing_anims[player_index] = nil
+
+  local player = game.get_player(player_index)
+  if not (player and player.valid) then return end
+  local force = game.forces[anim.force_name] or restore_player_force(player)
+  if not (force and force.valid) then return end
+  local surface = game.surfaces[anim.planet_name]
+  if not (surface and surface.valid) then return end
+
+  local char = surface.create_entity({
+    name = "character",
+    position = anim.pos,
+    force = force
+  })
+  if char and char.valid then
+    ptable(storage.player_engineers, player.index)[anim.planet_name] = char
+    apply_loadout(player, char)
+    attach_to_character(player, char)
+    spawn_linked_pod_on_surface(surface, force, anim.pos)
+    update_switcher_ui(player)
+  end
+end
+
+local function start_pod_landing(player, planet_name, surface, pos, force)
+  -- Detach from any previous planet's character first so teleport only moves the camera
+  if player.controller_type ~= defines.controllers.spectator then
+    player.set_controller({ type = defines.controllers.spectator })
+  end
+  player.teleport(pos, surface)
+  player.set_controller({
+    type = defines.controllers.cutscene,
+    waypoints = { { position = pos, transition_time = CONFIG.END_TICK, time_to_wait = 0, zoom = 1.2 } }
+  })
+  local start_h = 45
+  local shadow_obj = rendering.draw_sprite({
+    sprite = "me-cargo-pod-shadow",
+    target = { x = pos.x + start_h * 0.45, y = pos.y + start_h * 0.1 },
+    surface = surface,
+    x_scale = 0.4,
+    y_scale = 0.4,
+    render_layer = "object"
+  })
+  local pod_obj = rendering.draw_sprite({
+    sprite = "me-cargo-pod",
+    target = { x = pos.x, y = pos.y - start_h },
+    surface = surface,
+    render_layer = "air-object"
+  })
+  storage.landing_anims[player.index] = {
+    planet_name = planet_name,
+    force_name = force.name,
+    pos = pos,
+    start_tick = game.tick,
+    impacted = false,
+    pod_obj = pod_obj,
+    shadow_obj = shadow_obj
+  }
+end
+
+-- ============================================================================
+-- Core Switching Logic
+-- ============================================================================
+local function switch_to_planet(player, planet_name)
+  ensure_storage()
+  if not (player and player.valid) then return end
+  if storage.landing_anims[player.index] then return end
+  local force = restore_player_force(player)
+  if not (force and force.valid) then return end
+
+  -- Immediate-switch guard: capture starting loadout before leaving tick 2
+  local current_char = get_player_character(player)
+  if storage.awaiting_initial_loadout[player.index] and current_char then
+    register_initial_character(player, current_char)
+    snapshot_loadout(player, current_char)
+    storage.awaiting_initial_loadout[player.index] = nil
+    storage.snapshot_due[player.index] = nil
+  end
+
+  local current_planet = (player.physical_surface and player.physical_surface.name)
+    or (current_char and current_char.surface and current_char.surface.name)
+    or nil
+
+  -- Clicking current planet: snap back if in Remote View, otherwise nothing to do
+  if current_planet == planet_name then
+    if player.controller_type == defines.controllers.remote then
+      local target = storage.player_engineers[player.index] and storage.player_engineers[player.index][planet_name]
+      if target and target.valid then
+        attach_to_character(player, target)
+        update_switcher_ui(player)
+      end
+      return
+    elseif player.controller_type == defines.controllers.character then
+      return
+    end
+  end
+
+  -- Register & park current engineer before switching away
+  if current_char and current_char.valid and current_planet and PLANET_BY_NAME[current_planet] then
+    ptable(storage.player_engineers, player.index)[current_planet] = current_char
+    if current_planet ~= planet_name then
+      if player.controller_type ~= defines.controllers.spectator then
+        player.set_controller({ type = defines.controllers.spectator })
+      end
+      park_character(player, current_planet, current_char, force)
+    end
+  end
+
+  local surface = ensure_surface(planet_name, force)
+  if not surface then return end
+
+  local engineers = ptable(storage.player_engineers, player.index)
+  local target_char = engineers[planet_name]
+
+  -- Adopt existing valid engineer on target planet
+  if target_char and target_char.valid then
+    unpark_character(player, planet_name, target_char, force)
+    attach_to_character(player, target_char)
+    update_switcher_ui(player)
+    return
+  end
+
+  -- First landing on this planet
+  local pos = find_spawn_position(surface)
+  force.chart(surface, {
+    { pos.x - LANDING_REVEAL_RADIUS, pos.y - LANDING_REVEAL_RADIUS },
+    { pos.x + LANDING_REVEAL_RADIUS, pos.y + LANDING_REVEAL_RADIUS }
+  })
+
+  if CONFIG.LANDING_ANIMATION == "pod" then
+    start_pod_landing(player, planet_name, surface, pos, force)
+  else
+    local char = surface.create_entity({
+      name = "character",
+      position = pos,
+      force = force
+    })
+    if char and char.valid then
+      engineers[planet_name] = char
+      apply_loadout(player, char)
+      attach_to_character(player, char)
+      spawn_linked_pod_on_surface(surface, force, pos)
+      update_switcher_ui(player)
+    end
+  end
+end
+
+-- ============================================================================
+-- Registration & Events
+-- ============================================================================
+local function register_player(player)
+  ensure_storage()
+  restore_player_force(player)
+  build_toggle_button(player)
+  local char = get_player_character(player)
+  if char then
+    register_initial_character(player, char)
+  end
+  if game.tick <= 60 then
+    storage.awaiting_initial_loadout[player.index] = true
+    storage.snapshot_due[player.index] = game.tick + 2
+  end
+end
+
+script.on_init(function()
+  ensure_storage()
+  for _, player in pairs(game.players) do
+    register_player(player)
+  end
+  normalize_linked_pods()
+end)
+
+script.on_configuration_changed(function()
+  ensure_storage()
+  for _, player in pairs(game.players) do
+    restore_player_force(player)
+    build_toggle_button(player)
+    update_switcher_ui(player)
+  end
+  normalize_linked_pods()
+  for pi, by_planet in pairs(storage.player_engineers) do
+    local player = game.get_player(pi)
+    if player and player.valid then
+      for planet_name in pairs(by_planet) do
+        if PLANET_BY_NAME[planet_name] then
+          unlock_planet_discovery(player.force, planet_name)
+        end
+      end
+    end
+  end
+end)
+
+script.on_event(defines.events.on_player_created, function(event)
+  local player = game.get_player(event.player_index)
+  if player then register_player(player) end
+end)
+
+-- Manual travel adoption: if player flies via space platform, adopt that character
+script.on_event(defines.events.on_player_changed_surface, function(event)
+  ensure_storage()
+  local player = game.get_player(event.player_index)
+  if not (player and player.valid) then return end
+  restore_player_force(player)
+  local char = player.character
+  local surf = player.physical_surface
+  if char and char.valid and surf and PLANET_BY_NAME[surf.name] then
+    local engineers = ptable(storage.player_engineers, player.index)
+    if not (engineers[surf.name] and engineers[surf.name].valid) then
+      engineers[surf.name] = char
+      spawn_linked_pod_on_surface(surf, player.force, char.position)
+    end
+    unlock_planet_discovery(player.force, surf.name)
+  end
+  update_switcher_ui(player)
+end)
+
+script.on_event(defines.events.on_player_respawned, function(event)
+  ensure_storage()
+  local player = game.get_player(event.player_index)
+  if not (player and player.valid) then return end
+  restore_player_force(player)
+  local char = player.character
+  local surf = player.physical_surface
+  if char and char.valid and surf and PLANET_BY_NAME[surf.name] then
+    ptable(storage.player_engineers, player.index)[surf.name] = char
+  end
+  update_switcher_ui(player)
+end)
+
+-- Keep placed Linked Crashed Pods bound to the force's link_id and indestructible
+local function on_pod_built(event)
+  local ent = event.entity or event.created_entity
+  if ent and ent.valid and ent.name == "me-linked-crashed-pod" then
+    configure_linked_pod(ent)
+  end
+end
+script.on_event(defines.events.on_built_entity, on_pod_built)
+script.on_event(defines.events.on_robot_built_entity, on_pod_built)
+script.on_event(defines.events.on_space_platform_built_entity, on_pod_built)
+script.on_event(defines.events.script_raised_built, on_pod_built)
+
+-- GUI clicks
+script.on_event(defines.events.on_gui_click, function(event)
+  ensure_storage()
+  local elem = event.element
+  if not (elem and elem.valid) then return end
+  local player = game.get_player(event.player_index)
+  if not player then return end
+
+  if elem.name == UI_BUTTON_NAME then
+    storage.gui_open[player.index] = not storage.gui_open[player.index]
+    update_switcher_ui(player)
+  elseif elem.name:sub(1, #UI_PLANET_BTN_PREFIX) == UI_PLANET_BTN_PREFIX then
+    local planet_name = elem.name:sub(#UI_PLANET_BTN_PREFIX + 1)
+    switch_to_planet(player, planet_name)
+  end
+end)
+
+-- Hotkey
+script.on_event("me-toggle-switcher", function(event)
+  ensure_storage()
+  local player = game.get_player(event.player_index)
+  if not player then return end
+  storage.gui_open[player.index] = not storage.gui_open[player.index]
+  update_switcher_ui(player)
+end)
+
+-- Cutscene skip/cancel safety
+script.on_event(defines.events.on_cutscene_cancelled, function(event)
+  ensure_storage()
+  local anim = storage.landing_anims[event.player_index]
+  if anim then
+    finish_landing_anim(event.player_index, anim)
+  elseif storage.awaiting_initial_loadout[event.player_index] then
+    -- Give starter-gear mods that trigger on cutscene exit a couple ticks to finish equipping
+    storage.snapshot_due[event.player_index] = game.tick + 2
+  end
+end)
+
+-- Tick handler: starting loadout snapshot, drop-pod animation, tooltip refresh
+script.on_event(defines.events.on_tick, function(event)
+  ensure_storage()
+
+  -- Normalize pods already in saved worlds or placed before migration.
+  if event.tick == 0 or event.tick % 300 == 0 then
+    normalize_linked_pods()
+  end
+
+  -- 1. Deferred initial loadout snapshot
+  for pi, due in pairs(storage.snapshot_due) do
+    if event.tick >= due then
+      local player = game.get_player(pi)
+      if not (player and player.valid) then
+        storage.snapshot_due[pi] = nil
+        storage.awaiting_initial_loadout[pi] = nil
+      elseif player.character and player.character.valid then
+        -- Wait until the intro cutscene ends so starter-gear mods (e.g. MyQuickStart) have run
+        register_initial_character(player, player.character)
+        snapshot_loadout(player, player.character)
+        storage.snapshot_due[pi] = nil
+        storage.awaiting_initial_loadout[pi] = nil
+      else
+        -- Still in intro cutscene (or waiting for character): register Nauvis/pod now, keep waiting to snapshot
+        local cutscene_char = player.cutscene_character
+        if cutscene_char and cutscene_char.valid then
+          register_initial_character(player, cutscene_char)
+        end
+        storage.snapshot_due[pi] = event.tick + 10
+      end
+    end
+  end
+
+  -- 2. Drop-pod landing animations
+  for pi, anim in pairs(storage.landing_anims) do
+    local elapsed = event.tick - anim.start_tick
+    local surface = game.surfaces[anim.planet_name]
+    if surface and surface.valid then
+      if elapsed < CONFIG.IMPACT_TICK then
+        local t = elapsed / CONFIG.IMPACT_TICK
+        local ease = t * t
+        local h = (1 - ease) * 45
+        local pod_pos = { x = anim.pos.x, y = anim.pos.y - h }
+        if anim.pod_obj and anim.pod_obj.valid then
+          anim.pod_obj.target = pod_pos
+        end
+        if anim.shadow_obj and anim.shadow_obj.valid then
+          anim.shadow_obj.target = { x = anim.pos.x + h * 0.45, y = anim.pos.y + h * 0.1 }
+          local s = 0.4 + 0.6 * ease
+          anim.shadow_obj.x_scale = s
+          anim.shadow_obj.y_scale = s
+        end
+        surface.create_trivial_smoke({ name = "smoke", position = { pod_pos.x, pod_pos.y + 0.8 } })
+      elseif not anim.impacted then
+        anim.impacted = true
+        if anim.pod_obj and anim.pod_obj.valid then
+          anim.pod_obj.target = anim.pos
+          anim.pod_obj.render_layer = "object"
+        end
+        if anim.shadow_obj and anim.shadow_obj.valid then
+          anim.shadow_obj.target = anim.pos
+          anim.shadow_obj.x_scale = 1
+          anim.shadow_obj.y_scale = 1
+        end
+        surface.create_entity({ name = "big-explosion", position = anim.pos })
+        for _ = 1, 8 do
+          surface.create_trivial_smoke({
+            name = "smoke",
+            position = { anim.pos.x + (math.random() - 0.5) * 4, anim.pos.y + (math.random() - 0.5) * 4 }
+          })
+        end
+      end
+    end
+    if elapsed >= CONFIG.END_TICK then
+      finish_landing_anim(pi, anim)
+    end
+  end
+
+  -- 3. Freeze parked engineers once their personal robots finish and dock
+  if event.tick % 30 == 0 then
+    for pi, by_planet in pairs(storage.pending_freeze) do
+      local engineers = storage.player_engineers[pi]
+      for planet_name in pairs(by_planet) do
+        local char = engineers and engineers[planet_name]
+        if not (char and char.valid) then
+          by_planet[planet_name] = nil
+        elseif not has_active_personal_robots(char) then
+          freeze_character(char)
+          by_planet[planet_name] = nil
+        end
+      end
+      if not next(by_planet) then
+        storage.pending_freeze[pi] = nil
+      end
+    end
+  end
+
+  -- 4. In-place live evolution tooltips every 60 ticks
+  if event.tick % 60 == 0 then
+    for pi, is_open in pairs(storage.gui_open) do
+      if is_open then
+        local player = game.get_player(pi)
+        if player and player.valid then
+          update_switcher_ui(player)
+        end
+      end
+    end
+  end
+end)
+
+-- Cleanup on character death
+script.on_event(defines.events.on_entity_died, function(event)
+  ensure_storage()
+  local ent = event.entity
+  if not (ent and ent.valid and ent.type == "character") then return end
+  for pi, by_planet in pairs(storage.player_engineers) do
+    for planet_name, char in pairs(by_planet) do
+      if char == ent then
+        by_planet[planet_name] = nil
+        clear_pending_freeze(pi, planet_name)
+        local saved = storage.saved_roboport_enabled[pi]
+        if saved then
+          saved[planet_name] = nil
+          if not next(saved) then storage.saved_roboport_enabled[pi] = nil end
+        end
+        remove_parked_tag(pi, planet_name)
+        local stashed = storage.stashed_defenses[pi] and storage.stashed_defenses[pi][planet_name]
+        if stashed then
+          for _, eq in ipairs(stashed) do
+            ent.surface.spill_item_stack({
+              position = ent.position,
+              stack = { name = eq.name, count = 1, quality = eq.quality },
+              enable_looted = true,
+              force = ent.force
+            })
+          end
+          storage.stashed_defenses[pi][planet_name] = nil
+        end
+      end
+    end
+  end
+end, { { filter = "type", type = "character" } })
+
+-- Chat command: manual loadout snapshot
+commands.add_command("me-snapshot-loadout", "Save your current engineer's gear as the template for future unvisited planets.", function(cmd)
+  ensure_storage()
+  local player = game.get_player(cmd.player_index)
+  if not (player and player.valid and player.character and player.character.valid) then return end
+  snapshot_loadout(player, player.character)  
+end)
