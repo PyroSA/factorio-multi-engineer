@@ -130,6 +130,12 @@ local function unlock_planet_discovery(force, planet_name)
   if discovery and discovery.valid and not discovery.researched then
     discovery.researched = true
   end
+  if planet_name == "fulgora" then
+    local ice_melting = force.technologies["ice-melting"]
+    if ice_melting and ice_melting.valid and not ice_melting.researched then
+      ice_melting.researched = true
+    end
+  end
 end
 
 local function ensure_surface(planet_name, force)
