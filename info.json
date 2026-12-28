@@ -8,5 +8,5 @@
     "base >= 2.1.0",
     "space-age >= 2.1.0"
   ],
-  "description": "Gives each player one independent engineer per planet with instant switching, live evolution tooltips, parked-engineer drone support, a linked cross-surface crashed pod, and a 3x Rail World / 1/3 Evolution preset."
+  "description": "Explore planets without traveling between them in rockets.\n\nEach player gets one independent engineer per planet with instant switching and a linked crashed pod across surfaces.\n\nIncludes a Rail World based preset. It has 3x resource richness and 1/3 Evolution for lower evolution pressure, but 3x research expense.\n\nNote: Gleba begins an evolution timer as soon as you visit it."
 }

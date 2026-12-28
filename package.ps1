@@ -34,9 +34,16 @@ if (Test-Path -LiteralPath $localeDir) {
 } else {
     Write-Warning 'locale directory not found'
 }
-foreach ($extra in 'thumbnail.png', 'changelog.txt') {
-    $p = Join-Path $root $extra
-    if (Test-Path -LiteralPath $p -PathType Leaf) { $files += Get-Item -LiteralPath $p }
+$thumbnail = Get-ChildItem -LiteralPath $root -File |
+    Where-Object { $_.Name -ieq 'thumbnail.png' } |
+    Select-Object -First 1
+if ($thumbnail) {
+    $files += $thumbnail
+}
+
+$changelog = Join-Path $root 'changelog.txt'
+if (Test-Path -LiteralPath $changelog -PathType Leaf) {
+    $files += Get-Item -LiteralPath $changelog
 }
 
 Add-Type -AssemblyName System.IO.Compression
@@ -61,6 +68,9 @@ $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.Zi
 try {
     foreach ($file in $files) {
         $rel = $file.FullName.Substring($root.Length).TrimStart('\').Replace('\', '/')
+        if ($file.Name -ieq 'thumbnail.png') {
+            $rel = 'thumbnail.png'
+        }
         # Entry names use forward slashes regardless of PowerShell version.
         $entry = $zip.CreateEntry("$folder/$rel", [System.IO.Compression.CompressionLevel]::Optimal)
         $out = $entry.Open()
