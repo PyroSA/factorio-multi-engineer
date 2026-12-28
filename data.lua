@@ -55,7 +55,9 @@ local pod_entity = {
       }
     }
   },
-  circuit_connector = nil
+  circuit_connector = circuit_connector_definitions["chest-single"],
+  circuit_wire_max_distance = default_circuit_wire_max_distance,
+  default_empty_slots_signal = { type = "virtual", name = "signal-E" }
 }
 
 local pod_item = {

@@ -182,6 +182,10 @@ end
 local function configure_linked_pod(pod)
   if not (pod and pod.valid and pod.name == "me-linked-crashed-pod") then return end
   pod.destructible = false
+  local behavior = pod.get_or_create_control_behavior()
+  if behavior and behavior.valid then
+    behavior.read_contents = true
+  end
   if pod.force and pod.force.valid then
     pod.link_id = get_link_id(pod.force)
   end
