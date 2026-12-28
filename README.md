@@ -1,0 +1,59 @@
+# Multi-Engineer (Space Age)
+
+![Multi-Engineer preview](thumbnail.png)
+
+A Factorio 2.1 / Space Age mod that gives every player an independent engineer on each planet.
+
+## Features
+
+- **Independent planet engineers:** Each player has a separate character on Nauvis, Vulcanus, Gleba, Fulgora, and Aquilo.
+- **Instant switching:** Open the planet switcher with **Ctrl+Alt+E** or the character button on the shortcut bar.
+- **Automatic parking:** Engineers left behind are parked and protected while personal-logistics drones finish their work.
+- **Shared starting loadout:** Your current engineer's gear is copied to new engineers created on other planets.
+- **Live evolution tooltip:** Planet buttons show each surface's current evolution breakdown as a tooltip.
+- **Linked crashed pod:** Every planet has a linked crashed-pod container with a shared inventory and circuit-network output.
+- **First-landing pod animation:** New planets use a visible cargo-pod landing sequence.
+- **Gleba warning:** Visiting Gleba for the first time requires confirmation because it starts Gleba's independent evolution timer.
+
+## Rail World 3x Preset
+
+The mod adds a **Rail World 3x** map preset based on the vanilla Rail World preset:
+
+- 3x resource richness, including Space Age resources
+- 3x technology cost
+- 1/3 of Rail World's time evolution
+- 1/3 of Rail World's pollution evolution
+
+I suggest increasing diffusion ratio to 4% to keep things interesting, as the pod allows you to keep pollution down quite easily on Nauvis.
+
+## Requirements
+
+- Factorio 2.1
+- Space Age
+
+## Installation
+
+1. Download the mod zip.
+2. Place it in your Factorio mods folder.
+3. Enable **Multi-Engineer (Space Age)** from the Mods menu.
+4. Start or load a game.
+
+## Controls
+
+| Control | Action |
+|---|---|
+| Ctrl+Alt+E | Toggle the planet switcher |
+| Character shortcut button | Toggle the planet switcher |
+| `/me-snapshot-loadout` | Save the current engineer's gear as the template for future planets |
+
+The snapshot is mainly a fallback in case the auto-snapshot at game start fails due to other mods, but I'm sure you can find other uses for it as well.
+
+## Building the Mod Zip
+
+From the mod directory, run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\package.ps1
+```
+
+The script builds `multi-engineer-space-age_<version>.zip` in the Factorio mods folder and includes `thumbnail.png` in the archive.
