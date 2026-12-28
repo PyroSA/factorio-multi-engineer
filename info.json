@@ -2,7 +2,7 @@
   "name": "multi-engineer-space-age",
   "version": "0.1.0",
   "title": "Multi-Engineer (Space Age)",
-  "author": "Custom Rebuild",
+  "author": "PyroCA",
   "factorio_version": "2.1",
   "dependencies": [
     "base >= 2.1.0",
