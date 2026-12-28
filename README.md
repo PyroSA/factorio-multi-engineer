@@ -1,6 +1,6 @@
 # Multi-Engineer (Space Age)
 
-![Multi-Engineer preview](thumbnail.png)
+![Multi-Engineer preview](./thumbnail.webp)
 
 A Factorio 2.1 / Space Age mod that gives every player an independent engineer on each planet.
 
