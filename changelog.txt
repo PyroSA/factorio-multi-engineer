@@ -1,6 +1,9 @@
-Version: 0.1.1
+Version: 0.1.2
   Bugfixes:
     - Keep parked engineers on the player's force to preserve research bonuses and inventory capacity, preventing force changes from spilling items. This loses the 'ignored' engineer benefit.
   Changes:
+    - Documented the mod's main files in `AGENTS.md`.
+    - Improved Factorio 2.1 compliance: added explicit `require("util")` and `data.raw` guards, moved the Rail World 3x preset to `data-final-fixes.lua` so modded resources are included, localized UI/tooltip/chat/command text, added `.valid` guards and storage pruning on configuration changes and surface deletion, moved tooltip refreshes to `on_nth_tick(60)` and removed periodic linked-pod surface scans from `on_tick`, dropped legacy `event.created_entity`, and used `game.create_random_generator()` for drop-pod smoke offsets.
+    - Extended the Factorio 2.1 modding cheatsheet with official Lua environment/library rules, mod settings specs and localization, prototype/runtime global objects, feature flags, and 2.1 breaking changes (including the `LuaFluidBox` removal and `settings.get_player_settings` fix).
     - Expanded the Factorio 2.1 modding cheatsheet with lifecycle, migration, multiplayer, inventory, quality, settings, surface, event, GUI, and dependency guidance.
     - Clarified that the project targets Factorio 2.1 and does not maintain compatibility with older Factorio versions.

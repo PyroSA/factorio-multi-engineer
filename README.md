@@ -20,7 +20,7 @@ A Factorio 2.1 / Space Age mod that gives every player an independent engineer o
 
 The mod adds a **Rail World 3x** map preset based on the vanilla Rail World preset:
 
-- 3x resource richness, including Space Age resources
+- 3x resource richness, including Space Age and modded resources
 - 3x technology cost
 - 1/3 of Rail World's time evolution
 - 1/3 of Rail World's pollution evolution
@@ -61,4 +61,4 @@ The script builds `multi-engineer-space-age_<version>.zip` in the Factorio mods 
 
 ## Modding Reference
 
-For Factorio 2.1 runtime and data-stage conventions used while maintaining this mod, see [factorio-2.1-cheatsheet.md](./factorio-2.1-cheatsheet.md).
+For Factorio 2.1 runtime, prototype, settings, and Lua library conventions used while maintaining this mod, see [factorio-2.1-cheatsheet.md](./factorio-2.1-cheatsheet.md).

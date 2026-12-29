@@ -14,6 +14,10 @@
 | `game.is_valid_sprite_path()` | `helpers.is_valid_sprite_path()` | Moved off `game` onto `helpers`. |
 | `player.game_view_settings` | Still valid, check docs | Check `LuaPlayer.character` validity before accessing character-only props. |
 | `entity.get_inventory(defines.inventory.chest)` | Still valid | Always verify `if inv and inv.valid then`. |
+| `entity.fluidbox` / `LuaFluidBox` | `LuaEntity` fluid methods | **`LuaFluidBox` and `LuaEntity::fluidbox` are REMOVED in 2.1.** All fluid calls live directly on `LuaEntity` using a `FluidStorageIndex` (`1`..`entity.fluids_count`). |
+| `entity.remove_fluid({name = ..., amount = ...})` | `entity.extract_fluid({...})` | Old name-based removal was renamed to `extract_fluid` (returns `FluidAmount`). The new `entity.remove_fluid(index, amount)` targets a storage index and returns `Fluid?`. |
+| `entity.set_fluid(index, fluid?)` | `entity.set_fluid(index, fluid)` | Second argument is mandatory in 2.1 and returns `FluidAmount` (not `Fluid`). Use `entity.clear_fluid(index)` / `entity.clear_fluids()` to empty. |
+| `settings.player[name]` | `settings.get_player_settings(player)[name]` | `settings.player` does not exist. You can also use `player.mod_settings[name]`. |
 | `defines.direction.north` (`0`) | `defines.direction.north` (`0`) | Directions are now **16-way** (0–15) instead of 8-way (0–7). Do NOT hardcode integer offsets like `dir + 2` for 90°; use `dir + 4` or `defines.direction`. |
 | `surface.set_tiles()` with `correct_tiles` | `surface.set_tiles(tiles, true)` | The second argument enables tile corrections. Additional arguments control collision removal and events; check the exact API signature before using them. |
 | `force.recipes[name].enabled` | Still valid | To read *prototype* defaults, use `prototypes.recipe[name]`. |
@@ -29,7 +33,7 @@
 - Verify values read from `storage` against prototypes and object validity before use; old saves may contain missing or removed entries.
 - Never cache `LuaEntity`, `LuaSurface`, or `LuaPlayer` objects across ticks without checking `.valid` before use.
 - Never store functions, metatables, or `defines.*` references inside `storage`.
-- Never use `math.random` in `control.lua` for gameplay state (causes desyncs); use `LuaRandomGenerator` via `game.create_random_generator()`.
+- `math.random` **is** deterministic in Factorio (constant seed in data stage; shared map RNG at runtime), but calling it perturbs the sequence shared by core and all mods. Prefer `LuaRandomGenerator` via `game.create_random_generator()` when you need isolated randomness.
 - Use `game.print`, `player.print`, or chat events appropriately; do not use `game.print` for logs or hidden debugging.
 
 ### Runtime Objects & Events
@@ -63,6 +67,31 @@
 - User-facing GUI text uses LocalisedString values. Keep GUI state in `storage` only when it must survive ticks/frames and survive loading; derive presentation state locally when possible.
 - Close handlers should revalidate the player and GUI root. Clearing state in `on_gui_closed` may need to account for confirmation dialogs and nested GUI windows.
 
+### Runtime Global Objects & Key 2.1 APIs
+- **Global objects:** `game` (`LuaGameScript`), `script` (`LuaBootstrap`), `rendering` (`LuaRendering`), `remote` (`LuaRemote`), `commands` (`LuaCommandProcessor`), `rcon` (`LuaRCON`), `prototypes` (`LuaPrototypes`), `settings` (`LuaSettings`), `helpers` (`LuaHelpers`), `storage`, `defines`.
+- **`helpers` (`LuaHelpers`):** Available globally in **all** stages (settings, prototype, runtime). Common helpers: `table_to_json`, `json_to_table`, `encode_string`, `write_file`, `remove_file`, `is_valid_sprite_path`, `create_profiler`, `direction_to_string`, `recv_udp`.
+- **`prototypes` (`LuaPrototypes`):** Read-only runtime access (`prototypes.entity`, `.item`, `.fluid`, `.recipe`, `.technology`, `.quality`, etc.) plus filtered queries like `prototypes.get_entity_filtered(filters)`.
+- **`script.feature_flags`:** Runtime dictionary mirroring prototype-stage `feature_flags` (`expansion`, `quality`, `rail_bridges`, `space_travel`, `spoiling`, `freezing`, `segmented_units`, `expansion_shaders`).
+- **Fluid API on `LuaEntity` (2.1 overhaul):** Key members include `fluids_count`, `get_fluid(index)`, `set_fluid(index, fluid)`, `add_fluid`, `insert_fluid(fluid)`, `remove_fluid(index, amount)`, `extract_fluid{name, amount, ...}`, `clear_fluid(index)`, `clear_fluids()`, `get_fluid_count(fluid?)`, `get_fluid_filter`, `set_fluid_filter`, `get_fluid_capacity`, `get_fluid_box_prototype`, `get_fluid_box_neighbours`, `fluidbox_neighbours`, `get_fluid_box_pipe_connections`, `get_fluid_segment_id(index)`, and `remove_fluid_segment_fluid(index, amount)`. Check exact signatures before calling.
+- **Other 2.1 runtime additions/changes:** `LuaElectricNetwork` / `LuaElectricSubNetwork`, `LuaHeatPipeControlBehavior`, `LuaUndoRedoStack::undo()` / `redo()`, circuit input/output wire color separation (legacy self-subtraction removed), and one-way save/blueprint upgrades from 2.0 to 2.1.
+
+### Lua Environment, Libraries & `require()`
+Factorio runs a sandboxed, modified **Lua 5.2.1** environment across all stages:
+- **Deterministic standard functions:** `pairs()` / `next()` iterate in deterministic order; `math.random()` is deterministic (shared map RNG at runtime, constant seed in data stage).
+- **Removed / restricted:** `io`, `os`, `coroutine`, `loadfile()`, and `dofile()` are inaccessible. `package` and `debug` are restricted/customized (no `package.loadlib`, no external DLL/SO or host paths). Dynamic code loading (`load`/`loadstring`) and manual GC control (`collectgarbage`) are restricted/sandboxed; do not rely on them in runtime scripts.
+- **`require()` rules:**
+  - Absolute paths start at your mod's root directory; `.` and `..` path traversal are disabled, and files must end in `.lua`.
+  - Core `lualib` is automatically on the search path (`local util = require("util")`).
+  - Cross-mod requires use double underscores: `require("__mod-name__.file")`.
+  - **Cannot** call `require()` inside the console, event handlers, or `remote.call()`.
+- **Factorio-provided globals & extensions:**
+  - `serpent` (e.g., `serpent.block(tbl)`) for pretty-printing Lua tables; comments are disabled by default for determinism (no memory addresses). Control them via `refcomment` and `tablecomment` (`true`/`false`/`maxlevel`). Cannot inspect internal `LuaObject`s.
+  - `table_size(tbl)` → `uint32`: fast C++ count for sparse/dictionary tables (unlike `#tbl`).
+  - `log(LocalisedString)`: writes to `factorio-current.log`.
+  - `localised_print(LocalisedString)`: writes to `stdout` without polluting the log file (for external tooling).
+  - `string.pack`, `string.packsize`, `string.unpack`: backported from Lua 5.4.6 for binary format strings.
+  - `util.table.deepcopy` / `table.deepcopy`: provided by `require("util")`, not standard Lua 5.2.
+
 ### Inventories & Equipment
 - LuaInventory accessors can return `nil` or an inventory that is later invalid. Always check `inventory.valid`.
 - Item stack tables use `{name = "...", count = n, quality = "normal"}` in runtime API calls. Quality is significant when inserting or filtering item stacks.
@@ -75,6 +104,14 @@
 ## 2. Data Stage (`data.lua`, `data-updates.lua`, `data-final-fixes.lua`)
 
 ### Critical Rules
+- **Prototype-stage global objects:**
+  - `data` (`Data`): contains all prototypes in `data.raw`; add new ones via `data:extend({...})`.
+  - `mods` (`Mods`): dictionary mapping active mod name → version string.
+  - `settings` (`Settings`): read-only access to startup settings (`settings.startup[name].value`).
+  - `feature_flags` (`FeatureFlags`): booleans for enabled expansion features (`expansion`, `quality`, `rail_bridges`, `space_travel`, `spoiling`, `freezing`, `segmented_units`, `expansion_shaders`).
+  - `helpers` (`LuaHelpers`): utility functions shared across settings, prototype, and runtime stages.
+  - `defines`: symbolic constants table.
+- **Prototypes vs. Types:** `Prototypes` define game templates (entities, items, recipes, technologies, etc.) registered in `data.raw`; `Types` are reusable nested data structures (e.g., `Position`, `Color`, `AutoplaceSpecification`).
 - **NEVER guess internal prototype names** (especially Space Age `autoplace-control`, `resource`, `tile`, `planet`, or `recipe` IDs). Check existence first:
   ```lua
   local proto = data.raw["autoplace-control"]["tungsten-ore"]
@@ -86,16 +123,27 @@
 - Prototype files run in an isolated data Lua state. Do not try to access `game`, `storage`, `script`, or runtime Lua classes.
 - Use `mods["mod-name"]` in data stage to detect enabled mods. The corresponding runtime check is `script.active_mods["mod-name"]`.
 - The load sequence is `data.lua`, `data-updates.lua`, `data-final-fixes.lua` for every enabled mod in dependency/mod-name order. The stages share state during startup, but later stages see changes from earlier mod rounds.
-- Settings are loaded before prototypes. In prototype stage use `settings.startup["setting-name"].value`; in control stage use `settings.global["setting-name"].value`, `settings.player["setting-name"].value`, or `settings.startup["setting-name"].value` as applicable.
+- Settings are loaded before prototypes. In prototype stage use `settings.startup["setting-name"].value`; in control stage use `settings.global["setting-name"].value`, `settings.get_player_settings(player)["setting-name"].value` (or `player.mod_settings["setting-name"].value`), or `settings.startup["setting-name"].value` as applicable.
 
-### Settings
-- Declared settings belong in `settings.lua`, `settings-updates.lua`, or `settings-final-fixes.lua`.
-- Startup settings require restart or map recreation when changed; runtime settings can be read through `settings.global` or `settings.player`.
-- Use stable setting keys and define migration/fallback behavior if a setting is renamed or removed.
-- Do not store setting prototypes or setting tables inside `storage`.
+### Mod Settings (`settings.lua`, `settings-updates.lua`, `settings-final-fixes.lua`)
+- **Stage load order:** `settings.lua` → `settings-updates.lua` → `settings-final-fixes.lua` (runs before the prototype stage; prototypes and runtime state are unavailable).
+- **Scopes (`setting_type`):**
+  - `"startup"`: read in data and control stage via `settings.startup[name].value`; requires restart to change; **must match** between client and server in multiplayer.
+  - `"runtime-global"`: control stage only via `settings.global[name].value`; editable live (admins only in multiplayer).
+  - `"runtime-per-user"`: control stage only via `settings.get_player_settings(player)[name].value` or `player.mod_settings[name].value`; independent per player. (`per_user` is **not** a valid prototype property.)
+- **Setting prototype types:**
+  - `bool-setting`: `default_value` (boolean).
+  - `int-setting`: signed 64-bit integer; `default_value`, optional `minimum_value`, `maximum_value`, `allowed_values`.
+  - `double-setting`: float; `default_value`, optional `minimum_value`, `maximum_value`, `allowed_values`.
+  - `string-setting`: `default_value`, optional `allow_blank` (default `false`), `auto_trim` (default `false`), `allowed_values` (renders as dropdown).
+  - `color-setting`: `default_value` (Color `{r, g, b, a}`).
+- **Common optional properties:** `order`, `localised_name`, `localised_description`, `hidden`, and `forced_value` (only loaded when `hidden = true`; useful for locking a patched setting). A single-entry `allowed_values` array also effectively locks the value.
+- **Caching & change events:** Accessing `settings.global` / `get_player_settings` repeatedly can be expensive. If you cache values locally, refresh them in `on_init`, `on_configuration_changed`, **and** `defines.events.on_runtime_mod_setting_changed` (`tick`, `name`, `player_index?`, `setting_type`, `setting`). That event only fires on live changes — never on load, and never for `startup` settings.
+- **Localization (`locale/en/locale.cfg`):** `[mod-setting-name]`, `[mod-setting-description]`, `[string-mod-setting]` (`<setting-name>-<value>=...`), and `[string-mod-setting-description]` (`<setting-name>-<value>=...`).
+- Use stable setting keys, define migration/fallback behavior if renamed/removed, and never store setting prototypes or tables inside `storage`.
 
 ### Data Module Helpers
-- Use `table.deepcopy` for copying prototype tables. Mutate nested tables carefully because modifying a copied prototype may otherwise affect shared fallback data.
+- Use `table.deepcopy` (from `local util = require("util")`, also `util.table.deepcopy`) for copying prototype tables. Mutate nested tables carefully because modifying a copied prototype may otherwise affect shared fallback data.
 - Keep new prototypes in `data:extend({ ... })`; adding directly to `data.raw` may be valid for data updates, but `data:extend` is the normal creation path.
 - Reserve exact prototype IDs and names in `info.json` dependencies. Prefix mod-owned names with the mod name to avoid collisions.
 - Use existing vanilla or dependency-owned prototypes as templates rather than duplicating large nested sound, icon, or entity tables.
@@ -123,6 +171,10 @@
   - Space Age adds `research_trigger` as an alternative to `unit` (mutually exclusive—do not define both on the same tech).
 - **Sounds:**
   - `working_sound.sound` and `mined_sound` structures changed; copy an existing vanilla/Space Age prototype with `table.deepcopy()` whenever possible instead of building sound tables from scratch.
+- **Factorio 2.1-specific prototype changes:**
+  - **Recipe categories:** Several compound/catch-all categories were reworked or removed (e.g., `basic-crafting`, `chemistry-or-cryogenics`, `pressing`); recipes now often declare multiple independent categories.
+  - **Renamed prototypes:** Some Space Age recipes/prototypes were renamed (e.g., `"molten-iron"` → `"iron-ore-melting"`). Always check `data.raw` instead of assuming 2.0 names.
+  - **Quality scaling:** Quality effect values in prototypes were divided by 10 in 2.1 so prototype and runtime values match GUI percentages.
 
 ### Migrations
 - Put Lua migrations under `migrations/*.lua`; put JSON prototype rename migrations under `migrations/*.json`.

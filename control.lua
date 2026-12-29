@@ -73,7 +73,7 @@ local function restore_player_force(player)
   local force = player.force
   if force == game.forces.neutral then
     force = game.forces.player
-    if force then
+    if force and force.valid then
       player.force = force
       local char = player.character or player.cutscene_character
       if char and char.valid and char.force == game.forces.neutral then
@@ -81,7 +81,8 @@ local function restore_player_force(player)
       end
     end
   end
-  return force
+  if force and force.valid then return force end
+  return nil
 end
 
 local function get_planet_sprite(planet_name)
@@ -94,32 +95,30 @@ end
 
 local function get_evolution_tooltip(player, planet_name)
   if planet_name == "vulcanus" then
-    return "Enemies: Fixed-tier Demolishers (no evolution)"
+    return { "gui.me-enemies-vulcanus" }
   elseif planet_name == "fulgora" or planet_name == "aquilo" then
-    return "Enemies: None"
+    return { "gui.me-enemies-none" }
   end
 
   local surface = game.surfaces[planet_name]
-  if not surface then
-    return "Evolution: 0.0% (not started — spawns on first landing)"
+  if not (surface and surface.valid) then
+    return { "gui.me-evolution-not-started" }
   end
 
   local force = player.force
-  local total = force.get_evolution_factor(surface) * 100
-  local t_pct = force.get_evolution_factor_by_time(surface) * 100
-  local p_pct = force.get_evolution_factor_by_pollution(surface) * 100
-  local s_pct = force.get_evolution_factor_by_killing_spawners(surface) * 100
+  if not (force and force.valid) then
+    return { "gui.me-evolution-not-started" }
+  end
+
+  local total = string.format("%.1f", force.get_evolution_factor(surface) * 100)
+  local t_pct = string.format("%.1f", force.get_evolution_factor_by_time(surface) * 100)
+  local p_pct = string.format("%.1f", force.get_evolution_factor_by_pollution(surface) * 100)
+  local s_pct = string.format("%.1f", force.get_evolution_factor_by_killing_spawners(surface) * 100)
 
   if planet_name == "gleba" then
-    return string.format(
-      "Evolution: %.1f%% (Time %.1f%%, Spores %.1f%%, Egg rafts %.1f%%)",
-      total, t_pct, p_pct, s_pct
-    )
+    return { "gui.me-evolution-gleba", total, t_pct, p_pct, s_pct }
   end
-  return string.format(
-    "Evolution: %.1f%% (Time %.1f%%, Pollution %.1f%%, Spawners %.1f%%)",
-    total, t_pct, p_pct, s_pct
-  )
+  return { "gui.me-evolution-standard", total, t_pct, p_pct, s_pct }
 end
 
 local function unlock_planet_discovery(force, planet_name)
@@ -138,11 +137,12 @@ end
 
 local function ensure_surface(planet_name, force)
   local surface = game.surfaces[planet_name]
-  if not surface then
+  if not (surface and surface.valid) then
     local planet = game.planets[planet_name]
     if not planet then return nil end
     surface = planet.create_surface()
   end
+  if not (surface and surface.valid) then return nil end
   if force and force.valid then
     unlock_planet_discovery(force, planet_name)
     if not force.is_space_location_unlocked(planet_name) then
@@ -256,12 +256,14 @@ local function snapshot_loadout(player, char)
       }
       if stack.grid and stack.grid.valid then
         for _, eq in pairs(stack.grid.equipment) do
-          table.insert(data.armor.equipment, {
-            name = eq.name,
-            quality = eq.quality and eq.quality.name or "normal",
-            position = { x = eq.position.x, y = eq.position.y },
-            energy = eq.energy
-          })
+          if eq and eq.valid then
+            table.insert(data.armor.equipment, {
+              name = eq.name,
+              quality = eq.quality and eq.quality.name or "normal",
+              position = { x = eq.position.x, y = eq.position.y },
+              energy = eq.energy
+            })
+          end
         end
       end
     end
@@ -289,7 +291,7 @@ local function snapshot_loadout(player, char)
   capture_inv(defines.inventory.character_main, data.main)
 
   storage.starting_loadouts[player.index] = data
-  player.print("Multi-Engineer: Saved current loadout as template for unvisited planets.")
+  player.print({ "message.me-loadout-saved" })
   return data
 end
 
@@ -381,7 +383,7 @@ local function stash_defenses(player_index, planet_name, char)
   local stashed = {}
   local to_remove = {}
   for _, eq in pairs(stack.grid.equipment) do
-    if eq.type == "active-defense-equipment" then
+    if eq and eq.valid and eq.type == "active-defense-equipment" then
       table.insert(stashed, {
         name = eq.name,
         quality = eq.quality and eq.quality.name or "normal",
@@ -504,6 +506,7 @@ end
 -- UI (mod_gui)
 -- ============================================================================
 local function update_switcher_ui(player)
+  if not (player and player.valid) then return end
   local frame_flow = mod_gui.get_frame_flow(player)
   local frame = frame_flow[UI_FRAME_NAME]
   local is_open = storage.gui_open[player.index]
@@ -526,12 +529,14 @@ local function update_switcher_ui(player)
   for _, p in ipairs(PLANETS) do
     local bname = UI_PLANET_BTN_PREFIX .. p.name
     local btn = frame[bname]
-    local caption = "[img=" .. get_planet_sprite(p.name) .. "] " .. p.label
+    local loc_proto = prototypes.space_location[p.name]
+    local loc_name = (loc_proto and loc_proto.localised_name) or p.label
+    local caption = { "", "[img=" .. get_planet_sprite(p.name) .. "] ", loc_name }
     local tooltip = get_evolution_tooltip(player, p.name)
     local toggled = (active_planet == p.name)
 
     if btn and btn.valid then
-      if btn.tooltip ~= tooltip then btn.tooltip = tooltip end
+      btn.tooltip = tooltip
       if btn.toggled ~= toggled then btn.toggled = toggled end
     else
       frame.add({
@@ -547,13 +552,15 @@ local function update_switcher_ui(player)
 end
 
 local function build_toggle_button(player)
+  if not (player and player.valid) then return end
   local button_flow = mod_gui.get_button_flow(player)
-  if not button_flow[UI_BUTTON_NAME] then
+  local btn = button_flow[UI_BUTTON_NAME]
+  if not (btn and btn.valid) then
     button_flow.add({
       type = "sprite-button",
       name = UI_BUTTON_NAME,
       sprite = "entity/character",
-      tooltip = "Multi-Engineer Planet Switcher (Ctrl+Alt+E)",
+      tooltip = { "gui.me-toggle-button-tooltip" },
       style = mod_gui.button_style
     })
   end
@@ -637,6 +644,7 @@ local function start_pod_landing(player, planet_name, surface, pos, force)
 end
 
 local function close_gleba_confirmation(player)
+  if not (player and player.valid) then return end
   local frame = player.gui.screen[GLEBA_CONFIRM_FRAME_NAME]
   if not (frame and frame.valid) then return end
   if player.opened == frame then player.opened = nil end
@@ -644,6 +652,7 @@ local function close_gleba_confirmation(player)
 end
 
 local function show_gleba_confirmation(player)
+  if not (player and player.valid) then return end
   local frame = player.gui.screen[GLEBA_CONFIRM_FRAME_NAME]
   if frame and frame.valid then
     player.opened = frame
@@ -810,8 +819,61 @@ script.on_init(function()
   normalize_linked_pods()
 end)
 
+local function prune_invalid_storage()
+  for pi, by_planet in pairs(storage.player_engineers) do
+    for planet_name, char in pairs(by_planet) do
+      if not (char and char.valid) then
+        by_planet[planet_name] = nil
+      end
+    end
+    if not next(by_planet) then
+      storage.player_engineers[pi] = nil
+    end
+  end
+
+  for pi, tags in pairs(storage.parked_tags) do
+    for planet_name, tag in pairs(tags) do
+      if not (tag and tag.valid) then
+        tags[planet_name] = nil
+      end
+    end
+    if not next(tags) then
+      storage.parked_tags[pi] = nil
+    end
+  end
+
+  for pi, anim in pairs(storage.landing_anims) do
+    local surface = game.surfaces[anim.planet_name]
+    local player = game.get_player(pi)
+    if not (player and player.valid and surface and surface.valid) then
+      if anim.pod_obj and anim.pod_obj.valid then anim.pod_obj.destroy() end
+      if anim.shadow_obj and anim.shadow_obj.valid then anim.shadow_obj.destroy() end
+      storage.landing_anims[pi] = nil
+    end
+  end
+
+  for pi in pairs(storage.snapshot_due) do
+    local player = game.get_player(pi)
+    if not (player and player.valid) then
+      storage.snapshot_due[pi] = nil
+      storage.awaiting_initial_loadout[pi] = nil
+    end
+  end
+
+  for key in pairs(storage.linked_pods_spawned) do
+    local _, surface_name = key:match("^(.*):([^:]+)$")
+    if surface_name then
+      local surface = game.surfaces[surface_name]
+      if not (surface and surface.valid) then
+        storage.linked_pods_spawned[key] = nil
+      end
+    end
+  end
+end
+
 script.on_configuration_changed(function()
   ensure_storage()
+  prune_invalid_storage()
   for _, player in pairs(game.players) do
     restore_player_force(player)
     build_toggle_button(player)
@@ -830,9 +892,45 @@ script.on_configuration_changed(function()
   end
 end)
 
+script.on_event(defines.events.on_pre_surface_deleted, function(event)
+  ensure_storage()
+  local surface = game.get_surface(event.surface_index)
+  if not (surface and surface.valid) then return end
+  local surface_name = surface.name
+
+  for key in pairs(storage.linked_pods_spawned) do
+    local _, sname = key:match("^(.*):([^:]+)$")
+    if sname == surface_name then
+      storage.linked_pods_spawned[key] = nil
+    end
+  end
+
+  for pi, by_planet in pairs(storage.player_engineers) do
+    if by_planet[surface_name] then
+      by_planet[surface_name] = nil
+      if not next(by_planet) then storage.player_engineers[pi] = nil end
+    end
+  end
+
+  for pi, tags in pairs(storage.parked_tags) do
+    if tags[surface_name] then
+      remove_parked_tag(pi, surface_name)
+      if not next(tags) then storage.parked_tags[pi] = nil end
+    end
+  end
+
+  for pi, anim in pairs(storage.landing_anims) do
+    if anim.planet_name == surface_name then
+      if anim.pod_obj and anim.pod_obj.valid then anim.pod_obj.destroy() end
+      if anim.shadow_obj and anim.shadow_obj.valid then anim.shadow_obj.destroy() end
+      storage.landing_anims[pi] = nil
+    end
+  end
+end)
+
 script.on_event(defines.events.on_player_created, function(event)
   local player = game.get_player(event.player_index)
-  if player then register_player(player) end
+  if player and player.valid then register_player(player) end
 end)
 
 -- Manual travel adoption: if player flies via space platform, adopt that character
@@ -869,7 +967,7 @@ end)
 
 -- Keep placed Linked Crashed Pods bound to the force's link_id and indestructible
 local function on_pod_built(event)
-  local ent = event.entity or event.created_entity
+  local ent = event.entity
   if ent and ent.valid and ent.name == "me-linked-crashed-pod" then
     configure_linked_pod(ent)
   end
@@ -885,7 +983,7 @@ script.on_event(defines.events.on_gui_click, function(event)
   local elem = event.element
   if not (elem and elem.valid) then return end
   local player = game.get_player(event.player_index)
-  if not player then return end
+  if not (player and player.valid) then return end
 
   if elem.name == GLEBA_CONFIRM_ACCEPT_NAME then
     close_gleba_confirmation(player)
@@ -909,7 +1007,7 @@ script.on_event(defines.events.on_gui_closed, function(event)
   local player = game.get_player(event.player_index)
   local elem = event.element
   if player and player.valid and elem and elem.valid and elem.name == GLEBA_CONFIRM_FRAME_NAME then
-    if elem.valid then elem.destroy() end
+    close_gleba_confirmation(player)
   end
 end)
 
@@ -917,7 +1015,7 @@ end)
 script.on_event("me-toggle-switcher", function(event)
   ensure_storage()
   local player = game.get_player(event.player_index)
-  if not player then return end
+  if not (player and player.valid) then return end
   storage.gui_open[player.index] = not storage.gui_open[player.index]
   update_switcher_ui(player)
 end)
@@ -934,92 +1032,91 @@ script.on_event(defines.events.on_cutscene_cancelled, function(event)
   end
 end)
 
--- Tick handler: starting loadout snapshot, drop-pod animation, tooltip refresh
+-- Tick handler: starting loadout snapshot & drop-pod animation
 script.on_event(defines.events.on_tick, function(event)
-  ensure_storage()
-
-  -- Normalize pods already in saved worlds or placed before migration.
-  if event.tick == 0 or event.tick % 300 == 0 then
-    normalize_linked_pods()
-  end
-
   -- 1. Deferred initial loadout snapshot
-  for pi, due in pairs(storage.snapshot_due) do
-    if event.tick >= due then
-      local player = game.get_player(pi)
-      if not (player and player.valid) then
-        storage.snapshot_due[pi] = nil
-        storage.awaiting_initial_loadout[pi] = nil
-      elseif player.character and player.character.valid then
-        -- Wait until the intro cutscene ends so starter-gear mods (e.g. MyQuickStart) have run
-        register_initial_character(player, player.character)
-        snapshot_loadout(player, player.character)
-        storage.snapshot_due[pi] = nil
-        storage.awaiting_initial_loadout[pi] = nil
-      else
-        -- Still in intro cutscene (or waiting for character): register Nauvis/pod now, keep waiting to snapshot
-        local cutscene_char = player.cutscene_character
-        if cutscene_char and cutscene_char.valid then
-          register_initial_character(player, cutscene_char)
+  if storage.snapshot_due then
+    for pi, due in pairs(storage.snapshot_due) do
+      if event.tick >= due then
+        local player = game.get_player(pi)
+        if not (player and player.valid) then
+          storage.snapshot_due[pi] = nil
+          storage.awaiting_initial_loadout[pi] = nil
+        elseif player.character and player.character.valid then
+          -- Wait until the intro cutscene ends so starter-gear mods (e.g. MyQuickStart) have run
+          register_initial_character(player, player.character)
+          snapshot_loadout(player, player.character)
+          storage.snapshot_due[pi] = nil
+          storage.awaiting_initial_loadout[pi] = nil
+        else
+          -- Still in intro cutscene (or waiting for character): register Nauvis/pod now, keep waiting to snapshot
+          local cutscene_char = player.cutscene_character
+          if cutscene_char and cutscene_char.valid then
+            register_initial_character(player, cutscene_char)
+          end
+          storage.snapshot_due[pi] = event.tick + 10
         end
-        storage.snapshot_due[pi] = event.tick + 10
       end
     end
   end
 
   -- 2. Drop-pod landing animations
-  for pi, anim in pairs(storage.landing_anims) do
-    local elapsed = event.tick - anim.start_tick
-    local surface = game.surfaces[anim.planet_name]
-    if surface and surface.valid then
-      if elapsed < CONFIG.IMPACT_TICK then
-        local t = elapsed / CONFIG.IMPACT_TICK
-        local ease = t * t
-        local h = (1 - ease) * 45
-        local pod_pos = { x = anim.pos.x, y = anim.pos.y - h }
-        if anim.pod_obj and anim.pod_obj.valid then
-          anim.pod_obj.target = pod_pos
-        end
-        if anim.shadow_obj and anim.shadow_obj.valid then
-          anim.shadow_obj.target = { x = anim.pos.x + h * 0.45, y = anim.pos.y + h * 0.1 }
-          local s = 0.4 + 0.6 * ease
-          anim.shadow_obj.x_scale = s
-          anim.shadow_obj.y_scale = s
-        end
-        surface.create_trivial_smoke({ name = "smoke", position = { pod_pos.x, pod_pos.y + 0.8 } })
-      elseif not anim.impacted then
-        anim.impacted = true
-        if anim.pod_obj and anim.pod_obj.valid then
-          anim.pod_obj.target = anim.pos
-          anim.pod_obj.render_layer = "object"
-        end
-        if anim.shadow_obj and anim.shadow_obj.valid then
-          anim.shadow_obj.target = anim.pos
-          anim.shadow_obj.x_scale = 1
-          anim.shadow_obj.y_scale = 1
-        end
-        surface.create_entity({ name = "big-explosion", position = anim.pos })
-        for _ = 1, 8 do
-          surface.create_trivial_smoke({
-            name = "smoke",
-            position = { anim.pos.x + (math.random() - 0.5) * 4, anim.pos.y + (math.random() - 0.5) * 4 }
-          })
+  if storage.landing_anims then
+    for pi, anim in pairs(storage.landing_anims) do
+      local elapsed = event.tick - anim.start_tick
+      local surface = game.surfaces[anim.planet_name]
+      if surface and surface.valid then
+        if elapsed < CONFIG.IMPACT_TICK then
+          local t = elapsed / CONFIG.IMPACT_TICK
+          local ease = t * t
+          local h = (1 - ease) * 45
+          local pod_pos = { x = anim.pos.x, y = anim.pos.y - h }
+          if anim.pod_obj and anim.pod_obj.valid then
+            anim.pod_obj.target = pod_pos
+          end
+          if anim.shadow_obj and anim.shadow_obj.valid then
+            anim.shadow_obj.target = { x = anim.pos.x + h * 0.45, y = anim.pos.y + h * 0.1 }
+            local s = 0.4 + 0.6 * ease
+            anim.shadow_obj.x_scale = s
+            anim.shadow_obj.y_scale = s
+          end
+          surface.create_trivial_smoke({ name = "smoke", position = { pod_pos.x, pod_pos.y + 0.8 } })
+        elseif not anim.impacted then
+          anim.impacted = true
+          if anim.pod_obj and anim.pod_obj.valid then
+            anim.pod_obj.target = anim.pos
+            anim.pod_obj.render_layer = "object"
+          end
+          if anim.shadow_obj and anim.shadow_obj.valid then
+            anim.shadow_obj.target = anim.pos
+            anim.shadow_obj.x_scale = 1
+            anim.shadow_obj.y_scale = 1
+          end
+          surface.create_entity({ name = "big-explosion", position = anim.pos })
+          local rng = game.create_random_generator()
+          for _ = 1, 8 do
+            surface.create_trivial_smoke({
+              name = "smoke",
+              position = { anim.pos.x + (rng() - 0.5) * 4, anim.pos.y + (rng() - 0.5) * 4 }
+            })
+          end
         end
       end
-    end
-    if elapsed >= CONFIG.END_TICK then
-      finish_landing_anim(pi, anim)
+      if elapsed >= CONFIG.END_TICK then
+        finish_landing_anim(pi, anim)
+      end
     end
   end
+end)
 
-  -- 3. In-place live evolution tooltips every 60 ticks
-  if event.tick % 60 == 0 then
-    for pi, is_open in pairs(storage.gui_open) do
-      if is_open then
-        local player = game.get_player(pi)
-        if player and player.valid then
-          update_switcher_ui(player)
-        end
+-- In-place live evolution tooltips every 60 ticks
+script.on_nth_tick(60, function()
+  if not storage.gui_open then return end
+  for pi, is_open in pairs(storage.gui_open) do
+    if is_open then
+      local player = game.get_player(pi)
+      if player and player.valid then
+        update_switcher_ui(player)
       end
     end
   end
@@ -1058,9 +1155,9 @@ script.on_event(defines.events.on_entity_died, function(event)
 end, { { filter = "type", type = "character" } })
 
 -- Chat command: manual loadout snapshot
-commands.add_command("me-snapshot-loadout", "Save your current engineer's gear as the template for future unvisited planets.", function(cmd)
+commands.add_command("me-snapshot-loadout", { "command-help.me-snapshot-loadout" }, function(cmd)
   ensure_storage()
   local player = game.get_player(cmd.player_index)
   if not (player and player.valid and player.character and player.character.valid) then return end
-  snapshot_loadout(player, player.character)  
+  snapshot_loadout(player, player.character)
 end)

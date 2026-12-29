@@ -1,4 +1,5 @@
 -- data.lua
+local util = require("util")
 local sounds = require("__base__.prototypes.entity.sounds")
 
 -- 1. Custom Input Hotkey
@@ -55,7 +56,7 @@ local pod_entity = {
       }
     }
   },
-  circuit_connector = circuit_connector_definitions["chest-single"],
+  circuit_connector = circuit_connector_definitions and circuit_connector_definitions["chest-single"] or nil,
   circuit_wire_max_distance = default_circuit_wire_max_distance,
   default_empty_slots_signal = { type = "virtual", name = "signal-E" }
 }
@@ -92,39 +93,3 @@ data:extend({
     draw_as_shadow = true
   })
 })
-
--- 3. Map-Gen Preset: Rail World base, 3x richness, 3x science expense, 1/3 time & pollution evo
-local base_rw = data.raw["map-gen-presets"]["default"]["rail-world"]
-if base_rw then
-  local preset = table.deepcopy(base_rw)
-  preset.order = "z[me-rail-world-3x]"
-
-  preset.basic_settings = preset.basic_settings or {}
-  preset.basic_settings.autoplace_controls = preset.basic_settings.autoplace_controls or {}
-
-  -- Multiply richness by 3x for every resource autoplace control (base, Space Age, and modded)
-  for name, proto in pairs(data.raw["autoplace-control"]) do
-    if proto.category == "resource" and proto.richness then
-      local ctrl = preset.basic_settings.autoplace_controls[name]
-      if not ctrl then
-        preset.basic_settings.autoplace_controls[name] = { richness = 3 }
-      else
-        ctrl.richness = (ctrl.richness or 1) * 3
-      end
-    end
-  end
-
-  -- 3x science expense, 1/3 time evolution, 1/3 pollution evolution
-  preset.advanced_settings = preset.advanced_settings or {}
-  preset.advanced_settings.difficulty_settings = preset.advanced_settings.difficulty_settings or {}
-  preset.advanced_settings.difficulty_settings.technology_price_multiplier = 3
-
-  preset.advanced_settings.enemy_evolution = preset.advanced_settings.enemy_evolution or {}
-  local evo = preset.advanced_settings.enemy_evolution
-  local default_evo = data.raw["map-settings"]["map-settings"].enemy_evolution
-  -- Scale on top of Rail World (time_factor = 0.000002 / UI 20, pollution_factor = 0.0000009 / UI 9)
-  evo.time_factor = (evo.time_factor or default_evo.time_factor) / 3
-  evo.pollution_factor = (evo.pollution_factor or default_evo.pollution_factor) / 3
-
-  data.raw["map-gen-presets"]["default"]["me-rail-world-3x"] = preset
-end
