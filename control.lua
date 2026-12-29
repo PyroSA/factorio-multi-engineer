@@ -34,7 +34,8 @@ local GLEBA_CONFIRM_FRAME_NAME = "me_gleba_confirm_frame"
 local GLEBA_CONFIRM_ACCEPT_NAME = "me_gleba_confirm_accept"
 local GLEBA_CONFIRM_CANCEL_NAME = "me_gleba_confirm_cancel"
 local LINK_ID_OFFSET = 10000
-local LANDING_REVEAL_RADIUS = 10 * 32
+local LANDING_REVEAL_CHUNK_RADIUS = 15
+local LANDING_REVEAL_SECTOR_TICKS = 25
 
 -- ============================================================================
 -- Storage Initialization
@@ -53,6 +54,9 @@ local function ensure_storage()
   storage.gleba_confirmation_done = storage.gleba_confirmation_done or {}
   storage.respawn_origins         = storage.respawn_origins         or {}
   storage.linked_pods_pending     = storage.linked_pods_pending     or {}
+  storage.landing_reveals         = storage.landing_reveals         or {}
+  storage.next_landing_reveal_id  = storage.next_landing_reveal_id  or 0
+  storage.initial_reveals_started = storage.initial_reveals_started or {}
 end
 
 local function ptable(t, k)
@@ -427,21 +431,6 @@ local function retry_pending_linked_pods()
         storage.linked_pods_pending[key] = nil
       end
     end
-  end
-end
-
-local function register_initial_character(player, char)
-  if not (player and player.valid and char and char.valid) then return end
-  local pname = char.surface and char.surface.name or nil
-  if pname and PLANET_BY_NAME[pname] then
-    get_or_adopt_engineer_slot(player.index, char, pname)
-    if pname == "gleba" then
-      local force = player.force
-      if force and force.valid then
-        storage.gleba_confirmation_done[force.name] = true
-      end
-    end
-    spawn_linked_pod_on_surface(char.surface, player.force, char.position)
   end
 end
 
@@ -955,6 +944,101 @@ local function start_pod_landing(player, planet_name, surface, pos, force, previ
   })
 end
 
+local function build_landing_reveal_offsets(radius)
+  local offsets = {}
+  local r2 = radius * radius
+  for dx = -radius, radius do
+    for dy = -radius, radius do
+      local d2 = dx * dx + dy * dy
+      if d2 <= r2 then
+        offsets[#offsets + 1] = { x = dx, y = dy, d = d2 }
+      end
+    end
+  end
+  table.sort(offsets, function(a, b)
+    if a.d ~= b.d then return a.d < b.d end
+    if a.x ~= b.x then return a.x < b.x end
+    return a.y < b.y
+  end)
+  for _, o in ipairs(offsets) do o.d = nil end
+  return offsets
+end
+
+local function advance_landing_reveal(id, sweep)
+  local force = game.forces[sweep.force_name]
+  local surface = game.surfaces[sweep.surface_name]
+  if not (force and force.valid and surface and surface.valid) then
+    storage.landing_reveals[id] = nil
+    return
+  end
+  local offset = sweep.offsets[sweep.next_index]
+  if not offset then
+    storage.landing_reveals[id] = nil
+    return
+  end
+  local chunk_x = sweep.center_chunk.x + offset.x
+  local chunk_y = sweep.center_chunk.y + offset.y
+  local x1 = chunk_x * 32
+  local y1 = chunk_y * 32
+  local ok, err = pcall(function()
+    force.chart(surface, {
+      { x1, y1 },
+      { x1 + 31.9, y1 + 31.9 }
+    })
+  end)
+  if not ok then
+    log("Multi-Engineer: landing reveal chart failed on " .. sweep.surface_name .. ": " .. tostring(err))
+    storage.landing_reveals[id] = nil
+    return
+  end
+  sweep.next_index = sweep.next_index + 1
+  if sweep.next_index > #sweep.offsets then
+    storage.landing_reveals[id] = nil
+  else
+    sweep.next_tick = game.tick + LANDING_REVEAL_SECTOR_TICKS
+  end
+end
+
+local function start_landing_reveal(force, surface, pos)
+  if not (force and force.valid and surface and surface.valid and pos) then return end
+  storage.next_landing_reveal_id = (storage.next_landing_reveal_id or 0) + 1
+  local id = storage.next_landing_reveal_id
+  local sweep = {
+    force_name = force.name,
+    surface_name = surface.name,
+    center_chunk = {
+      x = math.floor(pos.x / 32),
+      y = math.floor(pos.y / 32)
+    },
+    offsets = build_landing_reveal_offsets(LANDING_REVEAL_CHUNK_RADIUS),
+    next_index = 1,
+    next_tick = game.tick
+  }
+  storage.landing_reveals[id] = sweep
+  advance_landing_reveal(id, sweep)
+end
+
+local function register_initial_character(player, char)
+  if not (player and player.valid and char and char.valid) then return end
+  local pname = char.surface and char.surface.name or nil
+  if not (pname and PLANET_BY_NAME[pname]) then return end
+  local slot = get_or_adopt_engineer_slot(player.index, char, pname)
+  if pname == "gleba" then
+    local force = player.force
+    if force and force.valid then
+      storage.gleba_confirmation_done[force.name] = true
+    end
+  end
+  spawn_linked_pod_on_surface(char.surface, player.force, char.position)
+  if slot and player.character == char and not storage.initial_reveals_started[player.index] then
+    local force = restore_player_force(player)
+    if force and force.valid then
+      storage.initial_reveals_started[player.index] = true
+      start_landing_reveal(force, char.surface, char.position)
+    end
+  end
+end
+
 local function cleanup_player_storage(player_index)
   local anim = storage.landing_anims[player_index]
   if anim then
@@ -993,6 +1077,7 @@ local function cleanup_player_storage(player_index)
   storage.awaiting_initial_loadout[player_index] = nil
   storage.snapshot_due[player_index] = nil
   storage.respawn_origins[player_index] = nil
+  storage.initial_reveals_started[player_index] = nil
 end
 
 local function close_gleba_confirmation(player)
@@ -1146,15 +1231,7 @@ local function switch_to_planet(player, planet_name)
     end
   end
 
-  local ok_chart, chart_err = pcall(function()
-    force.chart(surface, {
-      { pos.x - LANDING_REVEAL_RADIUS, pos.y - LANDING_REVEAL_RADIUS },
-      { pos.x + LANDING_REVEAL_RADIUS, pos.y + LANDING_REVEAL_RADIUS }
-    })
-  end)
-  if not ok_chart then
-    log("Multi-Engineer: failed to chart landing area on " .. planet_name .. ": " .. tostring(chart_err))
-  end
+  start_landing_reveal(force, surface, pos)
 
   if current_char and current_char.valid and current_slot then
     park_character(player, current_slot, current_char, force)
@@ -1232,6 +1309,15 @@ local function prune_invalid_storage()
     end
   end
 
+  for id, sweep in pairs(storage.landing_reveals) do
+    local force = game.forces[sweep.force_name]
+    local surface = game.surfaces[sweep.surface_name]
+    if not (force and force.valid and surface and surface.valid)
+      or not sweep.offsets or not sweep.center_chunk or not sweep.next_index then
+      storage.landing_reveals[id] = nil
+    end
+  end
+
   for pi in pairs(storage.snapshot_due) do
     local player = game.get_player(pi)
     if not (player and player.valid) then
@@ -1284,6 +1370,7 @@ local function prune_invalid_storage()
   mark_indices(storage.snapshot_due)
   mark_indices(storage.respawn_origins)
   mark_indices(storage.landing_anims)
+  mark_indices(storage.initial_reveals_started)
   for pi in pairs(player_indices) do
     local player = game.get_player(pi)
     if not (player and player.valid) then
@@ -1379,6 +1466,12 @@ script.on_event(defines.events.on_pre_surface_deleted, function(event)
       abort_landing_anim(pi, anim)
     end
   end
+
+  for id, sweep in pairs(storage.landing_reveals) do
+    if sweep.surface_name == surface_name then
+      storage.landing_reveals[id] = nil
+    end
+  end
 end)
 
 script.on_event(defines.events.on_player_created, function(event)
@@ -1413,6 +1506,10 @@ script.on_event(defines.events.on_player_joined_game, function(event)
   local force = restore_player_force(player)
   normalize_engineer_slots(player.index)
   build_toggle_button(player)
+  local char = get_player_character(player)
+  if char then
+    register_initial_character(player, char)
+  end
   if force and force.valid then
     ensure_force_technologies(force)
   end
@@ -1548,7 +1645,8 @@ end)
 script.on_event(defines.events.on_tick, function(event)
   local has_snapshots = storage.snapshot_due and next(storage.snapshot_due) ~= nil
   local has_landings = storage.landing_anims and next(storage.landing_anims) ~= nil
-  if not (has_snapshots or has_landings) then return end
+  local has_reveals = storage.landing_reveals and next(storage.landing_reveals) ~= nil
+  if not (has_snapshots or has_landings or has_reveals) then return end
 
   -- 1. Deferred initial loadout snapshot
   if storage.snapshot_due then
@@ -1620,6 +1718,15 @@ script.on_event(defines.events.on_tick, function(event)
       end
       if elapsed >= CONFIG.END_TICK then
         finish_landing_anim(pi, anim)
+      end
+    end
+  end
+
+  -- 3. Expanding landing reveal sweep
+  if storage.landing_reveals then
+    for id, sweep in pairs(storage.landing_reveals) do
+      if event.tick >= sweep.next_tick then
+        advance_landing_reveal(id, sweep)
       end
     end
   end

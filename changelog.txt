@@ -12,6 +12,7 @@ Version: 0.1.2
     - Keep parked engineers on the player's force to preserve research bonuses and inventory capacity, preventing force changes from spilling items. This loses the 'ignored' engineer benefit.
   Changes:
     - Updated banner/thumbnail image.
+    - Replaced the instant first-landing chart with an expanding reveal sweep that charts one sector every 25 ticks out to a 15-chunk radius.
     - Replaced the linked crashed pod's chest visual with a larger crashed cargo-pod wreck sprite and 2x2 collision/selection boxes.
     - Clarified in `info.json` that the Rail World 3x preset scales time and pollution evolution to 1/3.
     - Documented the mod's main files in `AGENTS.md`.
