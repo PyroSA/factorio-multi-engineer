@@ -51,11 +51,33 @@ local function ensure_storage()
   storage.linked_pods_spawned     = storage.linked_pods_spawned     or {}
   storage.saved_roboport_enabled  = storage.saved_roboport_enabled  or {}
   storage.gleba_confirmation_done = storage.gleba_confirmation_done or {}
+  storage.respawn_origins         = storage.respawn_origins         or {}
 end
 
 local function ptable(t, k)
   if not t[k] then t[k] = {} end
   return t[k]
+end
+
+local function find_engineer_slot(player_index, char)
+  if not (char and char.valid) then return nil end
+  local engineers = storage.player_engineers[player_index]
+  if not engineers then return nil end
+  for slot_name, stored in pairs(engineers) do
+    if stored == char then return slot_name end
+  end
+  return nil
+end
+
+local function get_or_adopt_engineer_slot(player_index, char, preferred_slot)
+  local existing_slot = find_engineer_slot(player_index, char)
+  if existing_slot then return existing_slot end
+  if not (char and char.valid and preferred_slot and PLANET_BY_NAME[preferred_slot]) then return nil end
+  local engineers = ptable(storage.player_engineers, player_index)
+  local existing = engineers[preferred_slot]
+  if existing and existing.valid then return nil end
+  engineers[preferred_slot] = char
+  return preferred_slot
 end
 
 -- ============================================================================
@@ -65,6 +87,22 @@ local function get_player_character(player)
   if not (player and player.valid) then return nil end
   local char = player.character or player.cutscene_character
   if char and char.valid then return char end
+  return nil
+end
+
+local function find_physical_engineer(player)
+  local char = get_player_character(player)
+  if char then return char end
+  if not (player and player.valid) then return nil end
+  if player.physical_controller_type ~= defines.controllers.character then return nil end
+  local surface = player.physical_surface
+  local engineers = storage.player_engineers and storage.player_engineers[player.index]
+  if not (surface and surface.valid and engineers) then return nil end
+  for _, stored in pairs(engineers) do
+    if stored and stored.valid and stored.surface == surface and stored.destructible then
+      return stored
+    end
+  end
   return nil
 end
 
@@ -146,9 +184,15 @@ local function ensure_force_technologies(force)
   for pi, by_planet in pairs(storage.player_engineers) do
     local player = game.get_player(pi)
     if player and player.valid and player.force == force then
-      for planet_name in pairs(by_planet) do
-        if PLANET_BY_NAME[planet_name] then
-          visited[planet_name] = true
+      for slot_name, char in pairs(by_planet) do
+        if PLANET_BY_NAME[slot_name] then
+          visited[slot_name] = true
+        end
+        if char and char.valid and char.force == force then
+          local surf = char.surface
+          if surf and surf.valid and PLANET_BY_NAME[surf.name] then
+            visited[surf.name] = true
+          end
         end
       end
     end
@@ -200,7 +244,12 @@ local function ensure_surface(planet_name, force)
   if not (surface and surface.valid) then
     local planet = game.planets[planet_name]
     if not planet then return nil end
-    surface = planet.create_surface()
+    local ok, created = pcall(function() return planet.create_surface() end)
+    if not ok then
+      log("Multi-Engineer: failed to create surface for " .. planet_name .. ": " .. tostring(created))
+      return nil
+    end
+    surface = created
   end
   if not (surface and surface.valid) then return nil end
   if force and force.valid then
@@ -225,8 +274,25 @@ local function find_spawn_position(surface)
     local pos = surface.find_non_colliding_position("character", center, att.search, att.step)
     if pos then return pos end
   end
-  log("Multi-Engineer: could not find non-colliding spawn position on " .. surface.name .. "; falling back to origin.")
-  return center
+  log("Multi-Engineer: could not find non-colliding spawn position on " .. surface.name .. ".")
+  return nil
+end
+
+local function try_create_character(surface, pos, force)
+  if not (surface and surface.valid and pos and force and force.valid) then return nil end
+  local ok, char = pcall(function()
+    return surface.create_entity({
+      name = "character",
+      position = pos,
+      force = force
+    })
+  end)
+  if not ok then
+    log("Multi-Engineer: character creation error on " .. surface.name .. ": " .. tostring(char))
+    return nil
+  end
+  if char and char.valid then return char end
+  return nil
 end
 
 -- ============================================================================
@@ -287,9 +353,12 @@ local function register_initial_character(player, char)
   if not (player and player.valid and char and char.valid) then return end
   local pname = char.surface and char.surface.name or nil
   if pname and PLANET_BY_NAME[pname] then
-    local engineers = ptable(storage.player_engineers, player.index)
-    if not (engineers[pname] and engineers[pname].valid) then
-      engineers[pname] = char
+    get_or_adopt_engineer_slot(player.index, char, pname)
+    if pname == "gleba" then
+      local force = player.force
+      if force and force.valid then
+        storage.gleba_confirmation_done[force.name] = true
+      end
     end
   end
   if pname == "nauvis" then
@@ -512,6 +581,54 @@ local function remove_parked_tag(player_index, planet_name)
   end
 end
 
+local function clear_engineer_slot(player_index, slot_name)
+  local engineers = storage.player_engineers[player_index]
+  if engineers then
+    engineers[slot_name] = nil
+    if not next(engineers) then storage.player_engineers[player_index] = nil end
+  end
+  remove_parked_tag(player_index, slot_name)
+  local saved = storage.saved_roboport_enabled[player_index]
+  if saved then
+    saved[slot_name] = nil
+    if not next(saved) then storage.saved_roboport_enabled[player_index] = nil end
+  end
+  local stashed = storage.stashed_defenses[player_index]
+  if stashed then
+    stashed[slot_name] = nil
+    if not next(stashed) then storage.stashed_defenses[player_index] = nil end
+  end
+end
+
+local function normalize_engineer_slots(player_index)
+  local engineers = storage.player_engineers[player_index]
+  if not engineers then return end
+  local seen = {}
+  local to_clear = {}
+  for _, p in ipairs(PLANETS) do
+    local char = engineers[p.name]
+    if char then
+      if not char.valid then
+        to_clear[p.name] = true
+      elseif seen[char] then
+        to_clear[p.name] = true
+      else
+        seen[char] = p.name
+      end
+    end
+  end
+  for slot_name, char in pairs(engineers) do
+    if not PLANET_BY_NAME[slot_name] then
+      to_clear[slot_name] = true
+    elseif char and char.valid and seen[char] and seen[char] ~= slot_name then
+      to_clear[slot_name] = true
+    end
+  end
+  for slot_name in pairs(to_clear) do
+    clear_engineer_slot(player_index, slot_name)
+  end
+end
+
 local function add_parked_tag(player, planet_name, char, force)
   remove_parked_tag(player.index, planet_name)
   local pdata = PLANET_BY_NAME[planet_name]
@@ -585,7 +702,9 @@ local function update_switcher_ui(player)
     })
   end
 
-  local active_planet = player.physical_surface and player.physical_surface.name or nil
+  local active_planet = find_engineer_slot(player.index, find_physical_engineer(player))
+    or (player.physical_surface and player.physical_surface.name)
+    or nil
   for _, p in ipairs(PLANETS) do
     local bname = UI_PLANET_BTN_PREFIX .. p.name
     local btn = frame[bname]
@@ -641,33 +760,97 @@ local function attach_to_character(player, char)
   player.set_controller({ type = defines.controllers.character, character = char })
 end
 
-local function finish_landing_anim(player_index, anim)
+local function cleanup_landing_rendering(anim)
   if anim.pod_obj and anim.pod_obj.valid then anim.pod_obj.destroy() end
   if anim.shadow_obj and anim.shadow_obj.valid then anim.shadow_obj.destroy() end
-  storage.landing_anims[player_index] = nil
-
-  local player = game.get_player(player_index)
-  if not (player and player.valid) then return end
-  local force = game.forces[anim.force_name] or restore_player_force(player)
-  if not (force and force.valid) then return end
-  local surface = game.surfaces[anim.planet_name]
-  if not (surface and surface.valid) then return end
-
-  local char = surface.create_entity({
-    name = "character",
-    position = anim.pos,
-    force = force
-  })
-  if char and char.valid then
-    ptable(storage.player_engineers, player.index)[anim.planet_name] = char
-    apply_loadout(player, char)
-    attach_to_character(player, char)
-    spawn_linked_pod_on_surface(surface, force, anim.pos)
-    update_switcher_ui(player)
-  end
 end
 
-local function start_pod_landing(player, planet_name, surface, pos, force)
+local function restore_previous_engineer(player_index, anim)
+  local player = game.get_player(player_index)
+  local char = anim.previous_char
+  local slot_name = anim.previous_slot
+  if not (player and player.valid and char and char.valid and slot_name) then return end
+  local force = game.forces[anim.force_name] or restore_player_force(player)
+  if not (force and force.valid) then
+    force = restore_player_force(player)
+  end
+  if not (force and force.valid) then return end
+  unpark_character(player, slot_name, char, force)
+  attach_to_character(player, char)
+  update_switcher_ui(player)
+end
+
+local function abort_landing_anim(player_index, anim)
+  cleanup_landing_rendering(anim)
+  storage.landing_anims[player_index] = nil
+  restore_previous_engineer(player_index, anim)
+end
+
+local function finish_landing_anim(player_index, anim)
+  local player = game.get_player(player_index)
+  if not (player and player.valid) then return false end
+  local force = game.forces[anim.force_name] or restore_player_force(player)
+  if not (force and force.valid) then
+    abort_landing_anim(player_index, anim)
+    return false
+  end
+  local surface = game.surfaces[anim.planet_name]
+  if not (surface and surface.valid) then
+    abort_landing_anim(player_index, anim)
+    return false
+  end
+
+  local engineers = ptable(storage.player_engineers, player.index)
+  local existing = engineers[anim.planet_name]
+  if existing and existing.valid then
+    -- Never overwrite an engineer already spawned for this origin.
+    cleanup_landing_rendering(anim)
+    storage.landing_anims[player_index] = nil
+    unpark_character(player, anim.planet_name, existing, force)
+    attach_to_character(player, existing)
+    update_switcher_ui(player)
+    return true
+  end
+
+  local pos = anim.pos
+  local char = try_create_character(surface, pos, force)
+  if not (char and char.valid) then
+    local retry_pos = surface.find_non_colliding_position("character", anim.pos, 24, 1)
+      or surface.find_non_colliding_position("character", anim.pos, 48, 1)
+    if retry_pos then
+      char = try_create_character(surface, retry_pos, force)
+      if char and char.valid then pos = retry_pos end
+    end
+  end
+  if not (char and char.valid) then
+    log("Multi-Engineer: failed to create landed engineer on " .. anim.planet_name .. "; restoring previous engineer.")
+    abort_landing_anim(player_index, anim)
+    return false
+  end
+
+  cleanup_landing_rendering(anim)
+  storage.landing_anims[player_index] = nil
+  engineers[anim.planet_name] = char
+  apply_loadout(player, char)
+  attach_to_character(player, char)
+  spawn_linked_pod_on_surface(surface, force, pos)
+  update_switcher_ui(player)
+  return true
+end
+
+local function start_pod_landing(player, planet_name, surface, pos, force, previous_char, previous_slot)
+  local start_h = 45
+  local anim = {
+    planet_name = planet_name,
+    force_name = force.name,
+    pos = pos,
+    start_tick = game.tick,
+    impacted = false,
+    previous_char = previous_char,
+    previous_slot = previous_slot
+  }
+  storage.landing_anims[player.index] = anim
+
   -- Detach from any previous planet's character first so teleport only moves the camera
   if player.controller_type ~= defines.controllers.spectator then
     player.set_controller({ type = defines.controllers.spectator })
@@ -677,8 +860,7 @@ local function start_pod_landing(player, planet_name, surface, pos, force)
     type = defines.controllers.cutscene,
     waypoints = { { position = pos, transition_time = CONFIG.END_TICK, time_to_wait = 0, zoom = 1.2 } }
   })
-  local start_h = 45
-  local shadow_obj = rendering.draw_sprite({
+  anim.shadow_obj = rendering.draw_sprite({
     sprite = "me-cargo-pod-shadow",
     target = { x = pos.x + start_h * 0.45, y = pos.y + start_h * 0.1 },
     surface = surface,
@@ -686,21 +868,12 @@ local function start_pod_landing(player, planet_name, surface, pos, force)
     y_scale = 0.4,
     render_layer = "object"
   })
-  local pod_obj = rendering.draw_sprite({
+  anim.pod_obj = rendering.draw_sprite({
     sprite = "me-cargo-pod",
     target = { x = pos.x, y = pos.y - start_h },
     surface = surface,
     render_layer = "air-object"
   })
-  storage.landing_anims[player.index] = {
-    planet_name = planet_name,
-    force_name = force.name,
-    pos = pos,
-    start_tick = game.tick,
-    impacted = false,
-    pod_obj = pod_obj,
-    shadow_obj = shadow_obj
-  }
 end
 
 local function close_gleba_confirmation(player)
@@ -745,11 +918,15 @@ local function show_gleba_confirmation(player)
 end
 
 local function force_has_visited_gleba(force)
-  for player_index, engineers in pairs(storage.player_engineers) do
-    local player = game.get_player(player_index)
-    local char = engineers.gleba
-    if player and player.valid and player.force == force and char and char.valid then
-      return true
+  if not (force and force.valid) then return false end
+  for _, engineers in pairs(storage.player_engineers) do
+    for slot_name, char in pairs(engineers) do
+      if char and char.valid and char.force == force then
+        local surf = char.surface
+        if slot_name == "gleba" or (surf and surf.valid and surf.name == "gleba") then
+          return true
+        end
+      end
     end
   end
   return false
@@ -762,14 +939,17 @@ local function switch_to_planet(player, planet_name)
   ensure_storage()
   if not (player and player.valid) then return end
   if storage.landing_anims[player.index] then return end
+  if not PLANET_BY_NAME[planet_name] then return end
   local force = restore_player_force(player)
   if not (force and force.valid) then return end
 
   if planet_name == "gleba" and not storage.gleba_confirmation_done[force.name] then
     local physical_surface = player.physical_surface
-    if physical_surface and physical_surface.name == "gleba" then
-      storage.gleba_confirmation_done[force.name] = true
-    elseif force_has_visited_gleba(force) then
+    local current_char = get_player_character(player)
+    local viewing = (physical_surface and physical_surface.name)
+      or (current_char and current_char.surface and current_char.surface.name)
+      or nil
+    if viewing == "gleba" or force_has_visited_gleba(force) then
       storage.gleba_confirmation_done[force.name] = true
     else
       show_gleba_confirmation(player)
@@ -778,7 +958,7 @@ local function switch_to_planet(player, planet_name)
   end
 
   -- Immediate-switch guard: capture starting loadout before leaving tick 2
-  local current_char = get_player_character(player)
+  local current_char = find_physical_engineer(player)
   if storage.awaiting_initial_loadout[player.index] and current_char then
     register_initial_character(player, current_char)
     snapshot_loadout(player, current_char)
@@ -786,72 +966,94 @@ local function switch_to_planet(player, planet_name)
     storage.snapshot_due[player.index] = nil
   end
 
-  local current_planet = (player.physical_surface and player.physical_surface.name)
-    or (current_char and current_char.surface and current_char.surface.name)
-    or nil
+  local engineers = ptable(storage.player_engineers, player.index)
 
-  -- Clicking current planet: snap back if in Remote View, otherwise nothing to do
-  if current_planet == planet_name then
-    if player.controller_type == defines.controllers.remote then
-      local target = storage.player_engineers[player.index] and storage.player_engineers[player.index][planet_name]
-      if target and target.valid then
-        attach_to_character(player, target)
-        update_switcher_ui(player)
+  -- Resolve the active engineer's immutable origin slot before touching anything.
+  local current_slot = nil
+  if current_char and current_char.valid then
+    current_slot = find_engineer_slot(player.index, current_char)
+    if not current_slot and player.controller_type ~= defines.controllers.cutscene then
+      local surf = current_char.surface
+      local surface_name = surf and surf.valid and surf.name or nil
+      if surface_name and PLANET_BY_NAME[surface_name] then
+        current_slot = get_or_adopt_engineer_slot(player.index, current_char, surface_name)
       end
-      return
-    elseif player.controller_type == defines.controllers.character then
-      return
     end
+    if not current_slot then return end
   end
 
-  -- Register & park current engineer before switching away
-  if current_char and current_char.valid and current_planet and PLANET_BY_NAME[current_planet] then
-    ptable(storage.player_engineers, player.index)[current_planet] = current_char
-    if current_planet ~= planet_name then
+  local target_char = engineers[planet_name]
+
+  -- Clicking the active engineer's own origin button:
+  -- snap back if in Remote View, otherwise nothing to do.
+  if target_char and target_char.valid and current_char and target_char == current_char then
+    if player.controller_type ~= defines.controllers.character then
+      attach_to_character(player, target_char)
+      update_switcher_ui(player)
+    end
+    return
+  end
+
+  -- Reuse an existing engineer stored for this origin.
+  if target_char and target_char.valid then
+    if current_char and current_char.valid and current_slot then
+      park_character(player, current_slot, current_char, force)
       if player.controller_type ~= defines.controllers.spectator then
         player.set_controller({ type = defines.controllers.spectator })
       end
-      park_character(player, current_planet, current_char, force)
     end
-  end
-
-  local surface = ensure_surface(planet_name, force)
-  if not surface then return end
-
-  local engineers = ptable(storage.player_engineers, player.index)
-  local target_char = engineers[planet_name]
-
-  -- Adopt existing valid engineer on target planet
-  if target_char and target_char.valid then
     unpark_character(player, planet_name, target_char, force)
     attach_to_character(player, target_char)
     update_switcher_ui(player)
     return
   end
+  if target_char and not target_char.valid then
+    engineers[planet_name] = nil
+  end
 
-  -- First landing on this planet
+  -- First landing for this origin: prepare surface/position before parking the
+  -- current engineer so a failure cannot strand the player as a spectator.
+  local surface = ensure_surface(planet_name, force)
+  if not surface then return end
   local pos = find_spawn_position(surface)
-  force.chart(surface, {
-    { pos.x - LANDING_REVEAL_RADIUS, pos.y - LANDING_REVEAL_RADIUS },
-    { pos.x + LANDING_REVEAL_RADIUS, pos.y + LANDING_REVEAL_RADIUS }
-  })
+  if not pos then return end
 
-  if CONFIG.LANDING_ANIMATION == "pod" then
-    start_pod_landing(player, planet_name, surface, pos, force)
-  else
-    local char = surface.create_entity({
-      name = "character",
-      position = pos,
-      force = force
-    })
-    if char and char.valid then
-      engineers[planet_name] = char
-      apply_loadout(player, char)
-      attach_to_character(player, char)
-      spawn_linked_pod_on_surface(surface, force, pos)
-      update_switcher_ui(player)
+  local char = nil
+  if CONFIG.LANDING_ANIMATION ~= "pod" then
+    char = try_create_character(surface, pos, force)
+    if not (char and char.valid) then
+      log("Multi-Engineer: failed to create engineer on " .. planet_name .. "; keeping current engineer.")
+      return
     end
   end
+
+  local ok_chart, chart_err = pcall(function()
+    force.chart(surface, {
+      { pos.x - LANDING_REVEAL_RADIUS, pos.y - LANDING_REVEAL_RADIUS },
+      { pos.x + LANDING_REVEAL_RADIUS, pos.y + LANDING_REVEAL_RADIUS }
+    })
+  end)
+  if not ok_chart then
+    log("Multi-Engineer: failed to chart landing area on " .. planet_name .. ": " .. tostring(chart_err))
+  end
+
+  if current_char and current_char.valid and current_slot then
+    park_character(player, current_slot, current_char, force)
+    if player.controller_type ~= defines.controllers.spectator then
+      player.set_controller({ type = defines.controllers.spectator })
+    end
+  end
+
+  if CONFIG.LANDING_ANIMATION == "pod" then
+    start_pod_landing(player, planet_name, surface, pos, force, current_char, current_slot)
+    return
+  end
+
+  engineers[planet_name] = char
+  apply_loadout(player, char)
+  attach_to_character(player, char)
+  spawn_linked_pod_on_surface(surface, force, pos)
+  update_switcher_ui(player)
 end
 
 -- ============================================================================
@@ -907,9 +1109,7 @@ local function prune_invalid_storage()
     local surface = game.surfaces[anim.planet_name]
     local player = game.get_player(pi)
     if not (player and player.valid and surface and surface.valid) then
-      if anim.pod_obj and anim.pod_obj.valid then anim.pod_obj.destroy() end
-      if anim.shadow_obj and anim.shadow_obj.valid then anim.shadow_obj.destroy() end
-      storage.landing_anims[pi] = nil
+      abort_landing_anim(pi, anim)
     end
   end
 
@@ -918,6 +1118,13 @@ local function prune_invalid_storage()
     if not (player and player.valid) then
       storage.snapshot_due[pi] = nil
       storage.awaiting_initial_loadout[pi] = nil
+    end
+  end
+
+  for pi in pairs(storage.respawn_origins) do
+    local player = game.get_player(pi)
+    if not (player and player.valid) then
+      storage.respawn_origins[pi] = nil
     end
   end
 
@@ -936,6 +1143,7 @@ script.on_configuration_changed(function()
   ensure_storage()
   for _, player in pairs(game.players) do
     restore_player_force(player)
+    normalize_engineer_slots(player.index)
     build_toggle_button(player)
     update_switcher_ui(player)
   end
@@ -959,24 +1167,43 @@ script.on_event(defines.events.on_pre_surface_deleted, function(event)
   end
 
   for pi, by_planet in pairs(storage.player_engineers) do
-    if by_planet[surface_name] then
-      by_planet[surface_name] = nil
-      if not next(by_planet) then storage.player_engineers[pi] = nil end
+    local to_clear = {}
+    for slot_name, char in pairs(by_planet) do
+      if slot_name == surface_name or not (char and char.valid) then
+        table.insert(to_clear, slot_name)
+      else
+        local cs = char.surface
+        if cs and cs.valid and (cs.index == event.surface_index or cs.name == surface_name) then
+          table.insert(to_clear, slot_name)
+        end
+      end
+    end
+    for _, slot_name in ipairs(to_clear) do
+      clear_engineer_slot(pi, slot_name)
     end
   end
 
   for pi, tags in pairs(storage.parked_tags) do
-    if tags[surface_name] then
-      remove_parked_tag(pi, surface_name)
-      if not next(tags) then storage.parked_tags[pi] = nil end
+    local to_remove = {}
+    for slot_name, tag in pairs(tags) do
+      if slot_name == surface_name or not (tag and tag.valid) then
+        table.insert(to_remove, slot_name)
+      else
+        local ts = tag.surface
+        if ts and ts.valid and (ts.index == event.surface_index or ts.name == surface_name) then
+          table.insert(to_remove, slot_name)
+        end
+      end
     end
+    for _, slot_name in ipairs(to_remove) do
+      remove_parked_tag(pi, slot_name)
+    end
+    if not next(tags) then storage.parked_tags[pi] = nil end
   end
 
   for pi, anim in pairs(storage.landing_anims) do
     if anim.planet_name == surface_name then
-      if anim.pod_obj and anim.pod_obj.valid then anim.pod_obj.destroy() end
-      if anim.shadow_obj and anim.shadow_obj.valid then anim.shadow_obj.destroy() end
-      storage.landing_anims[pi] = nil
+      abort_landing_anim(pi, anim)
     end
   end
 end)
@@ -986,21 +1213,22 @@ script.on_event(defines.events.on_player_created, function(event)
   if player and player.valid then register_player(player) end
 end)
 
--- Manual travel adoption: if player flies via space platform, adopt that character
+-- Manual travel: keep tracked engineers locked to their origin; only adopt an
+-- untracked character when its origin slot is free.
 script.on_event(defines.events.on_player_changed_surface, function(event)
   ensure_storage()
   local player = game.get_player(event.player_index)
   if not (player and player.valid) then return end
-  restore_player_force(player)
+  local force = restore_player_force(player)
   local char = player.character
   local surf = player.physical_surface
   if char and char.valid and surf and PLANET_BY_NAME[surf.name] then
-    local engineers = ptable(storage.player_engineers, player.index)
-    if not (engineers[surf.name] and engineers[surf.name].valid) then
-      engineers[surf.name] = char
-      spawn_linked_pod_on_surface(surf, player.force, char.position)
+    get_or_adopt_engineer_slot(player.index, char, surf.name)
+    spawn_linked_pod_on_surface(surf, force, char.position)
+    if surf.name == "gleba" and force and force.valid then
+      storage.gleba_confirmation_done[force.name] = true
     end
-    unlock_planet_discovery(player.force, surf.name)
+    unlock_planet_discovery(force, surf.name)
   end
   update_switcher_ui(player)
 end)
@@ -1010,6 +1238,7 @@ script.on_event(defines.events.on_player_joined_game, function(event)
   local player = game.get_player(event.player_index)
   if not (player and player.valid) then return end
   local force = restore_player_force(player)
+  normalize_engineer_slots(player.index)
   if force and force.valid then
     ensure_force_technologies(force)
   end
@@ -1023,11 +1252,38 @@ script.on_event(defines.events.on_player_respawned, function(event)
   restore_player_force(player)
   local char = player.character
   local surf = player.physical_surface
-  if char and char.valid and surf and PLANET_BY_NAME[surf.name] then
-    ptable(storage.player_engineers, player.index)[surf.name] = char
-    unlock_planet_discovery(player.force, surf.name)
+  if char and char.valid and surf then
+    local origin = storage.respawn_origins[player.index]
+    storage.respawn_origins[player.index] = nil
+    local slot = nil
+    if origin and PLANET_BY_NAME[origin] then
+      slot = get_or_adopt_engineer_slot(player.index, char, origin)
+    end
+    if not slot and PLANET_BY_NAME[surf.name] then
+      slot = get_or_adopt_engineer_slot(player.index, char, surf.name)
+    end
+    if not slot then
+      for _, p in ipairs(PLANETS) do
+        slot = get_or_adopt_engineer_slot(player.index, char, p.name)
+        if slot then break end
+      end
+    end
+    if PLANET_BY_NAME[surf.name] then
+      unlock_planet_discovery(player.force, surf.name)
+    end
   end
   update_switcher_ui(player)
+end)
+
+script.on_event(defines.events.on_player_removed, function(event)
+  ensure_storage()
+  local pi = event.player_index
+  local anim = storage.landing_anims[pi]
+  if anim then
+    cleanup_landing_rendering(anim)
+    storage.landing_anims[pi] = nil
+  end
+  storage.respawn_origins[pi] = nil
 end)
 
 script.on_event(defines.events.on_technology_effects_reset, function(event)
@@ -1210,25 +1466,21 @@ script.on_event(defines.events.on_entity_died, function(event)
   for pi, by_planet in pairs(storage.player_engineers) do
     for planet_name, char in pairs(by_planet) do
       if char == ent then
-        by_planet[planet_name] = nil
-        local saved = storage.saved_roboport_enabled[pi]
-        if saved then
-          saved[planet_name] = nil
-          if not next(saved) then storage.saved_roboport_enabled[pi] = nil end
-        end
-        remove_parked_tag(pi, planet_name)
+        storage.respawn_origins[pi] = planet_name
         local stashed = storage.stashed_defenses[pi] and storage.stashed_defenses[pi][planet_name]
         if stashed then
           for _, eq in ipairs(stashed) do
-            ent.surface.spill_item_stack({
-              position = ent.position,
-              stack = { name = eq.name, count = 1, quality = eq.quality },
-              enable_looted = true,
-              force = ent.force
-            })
+            if ent.surface and ent.surface.valid then
+              ent.surface.spill_item_stack({
+                position = ent.position,
+                stack = { name = eq.name, count = 1, quality = eq.quality },
+                enable_looted = true,
+                force = ent.force
+              })
+            end
           end
-          storage.stashed_defenses[pi][planet_name] = nil
         end
+        clear_engineer_slot(pi, planet_name)
       end
     end
   end

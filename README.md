@@ -5,7 +5,7 @@
 A Factorio 2.1 / Space Age mod that gives every player an independent engineer on each planet.
 
 ## Main Features
-- **Independent planet engineers:** Each player has a separate character on Nauvis, Vulcanus, Gleba, Fulgora, and Aquilo.
+- **Independent planet engineers:** Each player has a separate engineer for each planet origin (Nauvis, Vulcanus, Gleba, Fulgora, and Aquilo). Engineers stay bound to their character rather than their current surface, so manual travel keeps the same engineer and its origin.
 - **Instant switching:** Open the planet switcher with `Ctrl+Alt+E` or the character button on the shortcut bar.
 - **Linked crashed pod:** Every planet has a linked crashed-pod container with a shared inventory and circuit-network output.
 
@@ -16,6 +16,7 @@ A Factorio 2.1 / Space Age mod that gives every player an independent engineer o
 - **Live evolution tooltip:** Planet buttons show each surface's current evolution breakdown as a tooltip.
 - **Planet unlock recovery:** Required planet discovery technologies (and Fulgora's `ice-melting` technology/recipe) are automatically re-enabled after configuration changes, technology effect resets, joins, and respawns.
 - **Gleba warning:** Visiting Gleba for the first time requires confirmation because it starts Gleba's independent evolution timer.
+- **Safe switching and respawns:** Manual travel never overwrites an existing engineer on the destination. Respawned engineers retain their dead engineer's origin, and failed switches or pod landings restore the previous engineer instead of leaving the player stuck as a spectator.
 
 ## Rail World 3x Preset
 

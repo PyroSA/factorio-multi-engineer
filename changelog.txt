@@ -1,5 +1,8 @@
 Version: 0.1.2
   Bugfixes:
+    - Lock engineers to their character and origin planet instead of their current surface, so manually travelling with an engineer keeps them selectable under their original planet and never overwrites an existing engineer on the destination.
+    - Retain a dead engineer's origin when respawning and avoid overwriting an existing engineer parked on the respawn surface.
+    - Prepare surfaces, spawn positions, and characters before parking the current engineer, and restore the previous engineer or retry landing when a switch or pod landing fails instead of leaving the player as a spectator.
     - Re-unlock required planet discovery technologies (and both the `ice-melting` technology and recipe for Fulgora) on init, configuration changes (before pruning invalid engineers), player join, respawn, technology effect resets, and research reversals, checking registered engineers, physical surfaces, spawned linked pods, landing animations, and discovered Fulgora tech.
     - Keep parked engineers on the player's force to preserve research bonuses and inventory capacity, preventing force changes from spilling items. This loses the 'ignored' engineer benefit.
   Changes:
