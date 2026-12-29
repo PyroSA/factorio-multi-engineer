@@ -3,14 +3,14 @@
 ## Project
 
 - This is a Factorio 2.1 Space Age mod. Keep runtime code compatible with the Factorio 2.1 Lua API.
-- `data.lua` defines prototypes, `data-final-fixes.lua` applies late data-stage adjustments (such as the Rail World 3x map-gen preset), and `control.lua` implements runtime behavior. Keep code in the appropriate stage.
+- `data.lua` defines prototypes, `data-final-fixes.lua` applies late data-stage adjustments (such as the Default 3x map-gen preset), and `control.lua` implements runtime behavior. Keep code in the appropriate stage.
 - Check `factorio-2.1-cheatsheet.md` before relying on API behavior that is unfamiliar or version-sensitive.
 
 ## Key Files
 
 - `info.json`: Mod metadata, version, factorio version, and dependencies
 - `data.lua`: Defines the `me-toggle-switcher` custom input, the `me-linked-crashed-pod` linked-container entity/item, and cargo-pod drop-animation sprites.
-- `data-final-fixes.lua`: Builds the `me-rail-world-3x` map-gen preset after other mods finish adding resources (3x richness, 3x technology cost, 1/3 time and pollution evolution).
+- `data-final-fixes.lua`: Builds the `me-default-3x` map-gen preset after other mods finish adding resources (3x richness, 3x technology cost, 1/3 time and pollution evolution, enemy expansion disabled).
 - `control.lua`: Runtime logic for independent per-planet engineers, instant planet switching, parking/unparking, starting loadout snapshotting/cloning, defense-laser stashing, drop-pod landing animations, linked crashed pods, the `mod_gui` switcher UI, Gleba confirmation dialog, live evolution tooltips, and the `/me-snapshot-loadout` command.
 - `locale/en/locale.cfg`: Player-visible strings for controls, GUI labels/tooltips, entities, items, presets, messages, and command help.
 - `factorio-2.1-cheatsheet.md`: Factorio 2.1 API, prototype, settings, and Lua library reference for this mod.

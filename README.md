@@ -20,14 +20,15 @@ A Factorio 2.1 / Space Age mod that gives every player an independent engineer o
 - **Safe switching and respawns:** Manual travel never overwrites an existing engineer on the destination. Respawned engineers retain their dead engineer's origin, and failed switches or pod landings restore the previous engineer instead of leaving the player stuck as a spectator.
 - **Linked pod recovery:** Player-built linked pods are recognized, failed pod placement retries with a wider search, and the initial linked pod spawns on whichever planet you start on.
 
-## Rail World 3x Preset
+## Default 3x Preset
 
-The mod adds a **Rail World 3x** map preset based on the vanilla Rail World preset:
+The mod adds a **Default 3x** map preset based on the vanilla Default preset:
 
 - 3x resource richness, including Space Age and modded resources
 - 3x technology cost
-- 1/3 of Rail World's time evolution
-- 1/3 of Rail World's pollution evolution
+- 1/3 of Default's time evolution
+- 1/3 of Default's pollution evolution
+- Enemy expansion disabled
 
 I suggest also increasing diffusion ratio to 4% to keep things interesting, as the pod allows you to keep pollution down quite easily on Nauvis.
 
