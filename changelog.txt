@@ -1,3 +1,6 @@
 Version: 0.1.1
   Bugfixes:
     - Keep parked engineers on the player's force to preserve research bonuses and inventory capacity, preventing force changes from spilling items. This loses the 'ignored' engineer benefit.
+  Changes:
+    - Expanded the Factorio 2.1 modding cheatsheet with lifecycle, migration, multiplayer, inventory, quality, settings, surface, event, GUI, and dependency guidance.
+    - Clarified that the project targets Factorio 2.1 and does not maintain compatibility with older Factorio versions.

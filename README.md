@@ -58,3 +58,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\package.ps1
 ```
 
 The script builds `multi-engineer-space-age_<version>.zip` in the Factorio mods folder and includes `thumbnail.png` in the archive.
+
+## Modding Reference
+
+For Factorio 2.1 runtime and data-stage conventions used while maintaining this mod, see [factorio-2.1-cheatsheet.md](./factorio-2.1-cheatsheet.md).
