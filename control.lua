@@ -6,7 +6,6 @@ local mod_gui = require("mod-gui")
 -- ============================================================================
 local CONFIG = {
   PARK_AND_FREEZE = true,
-  KEEP_DRONES_ACTIVE = true,
   STASH_DEFENSE_LASERS = true,
   LANDING_ANIMATION = "pod", -- "pod" | "none"
   COPY_STARTING_LOADOUT = true,
@@ -50,7 +49,6 @@ local function ensure_storage()
   storage.awaiting_initial_loadout = storage.awaiting_initial_loadout or {}
   storage.snapshot_due            = storage.snapshot_due            or {}
   storage.linked_pods_spawned     = storage.linked_pods_spawned     or {}
-  storage.pending_freeze          = storage.pending_freeze          or {}
   storage.saved_roboport_enabled  = storage.saved_roboport_enabled  or {}
   storage.gleba_confirmation_done = storage.gleba_confirmation_done or {}
 end
@@ -469,51 +467,17 @@ end
 -- ============================================================================
 -- Park / Unpark
 -- ============================================================================
-local function has_active_personal_robots(char)
-  if not (char and char.valid) then return false end
-  local cell = char.logistic_cell
-  if not (cell and cell.valid and cell.mobile) then return false end
-  local net = cell.logistic_network
-  if net and net.valid then
-    return #net.construction_robots > 0
-  end
-  return false
-end
-
-local function freeze_character(char)
-  if not (char and char.valid) then return end
-  char.force = game.forces.neutral
-end
-
-local function clear_pending_freeze(player_index, planet_name)
-  local pf = storage.pending_freeze[player_index]
-  if pf then
-    pf[planet_name] = nil
-    if not next(pf) then storage.pending_freeze[player_index] = nil end
-  end
-end
-
 local function park_character(player, planet_name, char, force)
   if not (char and char.valid) then return end
   if CONFIG.PARK_AND_FREEZE then
     char.destructible = false
     char.operable = false
 
-    local has_bots = CONFIG.KEEP_DRONES_ACTIVE and has_active_personal_robots(char)
     local saved = ptable(storage.saved_roboport_enabled, player.index)
     if saved[planet_name] == nil then
       saved[planet_name] = char.allow_dispatching_robots
     end
     char.allow_dispatching_robots = false
-
-    if has_bots then
-      -- Keep on player's force until deployed personal robots finish and dock
-      char.force = force
-      ptable(storage.pending_freeze, player.index)[planet_name] = true
-    else
-      clear_pending_freeze(player.index, planet_name)
-      freeze_character(char)
-    end
   end
   stash_defenses(player.index, planet_name, char)
   add_parked_tag(player, planet_name, char, force)
@@ -521,7 +485,6 @@ end
 
 local function unpark_character(player, planet_name, char, force)
   if not (char and char.valid) then return end
-  clear_pending_freeze(player.index, planet_name)
   char.destructible = true
   char.operable = true
   char.force = force
@@ -1049,26 +1012,7 @@ script.on_event(defines.events.on_tick, function(event)
     end
   end
 
-  -- 3. Freeze parked engineers once their personal robots finish and dock
-  if event.tick % 30 == 0 then
-    for pi, by_planet in pairs(storage.pending_freeze) do
-      local engineers = storage.player_engineers[pi]
-      for planet_name in pairs(by_planet) do
-        local char = engineers and engineers[planet_name]
-        if not (char and char.valid) then
-          by_planet[planet_name] = nil
-        elseif not has_active_personal_robots(char) then
-          freeze_character(char)
-          by_planet[planet_name] = nil
-        end
-      end
-      if not next(by_planet) then
-        storage.pending_freeze[pi] = nil
-      end
-    end
-  end
-
-  -- 4. In-place live evolution tooltips every 60 ticks
+  -- 3. In-place live evolution tooltips every 60 ticks
   if event.tick % 60 == 0 then
     for pi, is_open in pairs(storage.gui_open) do
       if is_open then
@@ -1090,7 +1034,6 @@ script.on_event(defines.events.on_entity_died, function(event)
     for planet_name, char in pairs(by_planet) do
       if char == ent then
         by_planet[planet_name] = nil
-        clear_pending_freeze(pi, planet_name)
         local saved = storage.saved_roboport_enabled[pi]
         if saved then
           saved[planet_name] = nil

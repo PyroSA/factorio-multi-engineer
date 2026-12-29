@@ -11,7 +11,7 @@ A Factorio 2.1 / Space Age mod that gives every player an independent engineer o
 
 ## Secondary Features
 - **First-landing pod animation:** New planets use a visible cargo-pod landing sequence.
-- **Automatic parking:** Engineers left behind are parked and protected while personal-logistics drones finish their work.
+- **Automatic parking:** Engineers left behind stay on your force to preserve research bonuses and inventory capacity. They are made indestructible and inoperable, and robot dispatch is disabled; nearby enemies may still approach them.
 - **Shared starting loadout:** Your current engineer's gear is copied to new engineers created on other planets.
 - **Live evolution tooltip:** Planet buttons show each surface's current evolution breakdown as a tooltip.
 - **Gleba warning:** Visiting Gleba for the first time requires confirmation because it starts Gleba's independent evolution timer.

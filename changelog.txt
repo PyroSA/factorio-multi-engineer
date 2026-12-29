@@ -1,0 +1,3 @@
+Version: 0.1.1
+  Bugfixes:
+    - Keep parked engineers on the player's force to preserve research bonuses and inventory capacity, preventing force changes from spilling items. This loses the 'ignored' engineer benefit.

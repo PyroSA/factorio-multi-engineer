@@ -9,6 +9,7 @@
 ## Changes
 
 - Make the smallest change that satisfies the request. Preserve existing behavior outside that scope.
+- Keep `README.md` and `changelog.txt` updated with every change: document relevant behavior in the README and record changes under the current mod version in the changelog.
 - Trace related event handlers and call sites before changing gameplay behavior, especially force, character, surface, and linked-container handling.
 - Do not modify save files, Factorio settings, or files outside this mod directory.
 - Do not add dependencies, download tools, or use network access unless explicitly requested.
