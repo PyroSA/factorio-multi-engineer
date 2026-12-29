@@ -122,7 +122,7 @@ local function get_evolution_tooltip(player, planet_name)
 end
 
 local function unlock_planet_discovery(force, planet_name)
-  if not (force and force.valid) then return end
+  if not (force and force.valid and PLANET_BY_NAME[planet_name]) then return end
   local discovery = force.technologies["planet-discovery-" .. planet_name]
   if discovery and discovery.valid and not discovery.researched then
     discovery.researched = true
@@ -131,6 +131,66 @@ local function unlock_planet_discovery(force, planet_name)
     local ice_melting = force.technologies["ice-melting"]
     if ice_melting and ice_melting.valid and not ice_melting.researched then
       ice_melting.researched = true
+    end
+    local ice_melting_recipe = force.recipes["ice-melting"]
+    if ice_melting_recipe and ice_melting_recipe.valid and not ice_melting_recipe.enabled then
+      ice_melting_recipe.enabled = true
+    end
+  end
+end
+
+local function ensure_force_technologies(force)
+  if not (force and force.valid) then return end
+  local visited = {}
+
+  for pi, by_planet in pairs(storage.player_engineers) do
+    local player = game.get_player(pi)
+    if player and player.valid and player.force == force then
+      for planet_name in pairs(by_planet) do
+        if PLANET_BY_NAME[planet_name] then
+          visited[planet_name] = true
+        end
+      end
+    end
+  end
+
+  for _, player in pairs(force.players) do
+    if player and player.valid then
+      local surf = player.physical_surface
+      if surf and surf.valid and PLANET_BY_NAME[surf.name] then
+        visited[surf.name] = true
+      end
+    end
+  end
+
+  for key in pairs(storage.linked_pods_spawned) do
+    local force_name, surface_name = key:match("^(.*):([^:]+)$")
+    if force_name == force.name and PLANET_BY_NAME[surface_name] then
+      visited[surface_name] = true
+    end
+  end
+
+  for _, anim in pairs(storage.landing_anims) do
+    if anim.force_name == force.name and PLANET_BY_NAME[anim.planet_name] then
+      visited[anim.planet_name] = true
+    end
+  end
+
+  -- If Fulgora is already discovered, make sure ice-melting stays available
+  local fulgora_tech = force.technologies["planet-discovery-fulgora"]
+  if fulgora_tech and fulgora_tech.valid and fulgora_tech.researched then
+    visited["fulgora"] = true
+  end
+
+  for planet_name in pairs(visited) do
+    unlock_planet_discovery(force, planet_name)
+  end
+end
+
+local function ensure_all_required_technologies()
+  for _, force in pairs(game.forces) do
+    if force and force.valid then
+      ensure_force_technologies(force)
     end
   end
 end
@@ -817,6 +877,7 @@ script.on_init(function()
     register_player(player)
   end
   normalize_linked_pods()
+  ensure_all_required_technologies()
 end)
 
 local function prune_invalid_storage()
@@ -873,23 +934,15 @@ end
 
 script.on_configuration_changed(function()
   ensure_storage()
-  prune_invalid_storage()
   for _, player in pairs(game.players) do
     restore_player_force(player)
     build_toggle_button(player)
     update_switcher_ui(player)
   end
+  -- Restore required planet technologies before pruning invalidated engineer entries
+  ensure_all_required_technologies()
+  prune_invalid_storage()
   normalize_linked_pods()
-  for pi, by_planet in pairs(storage.player_engineers) do
-    local player = game.get_player(pi)
-    if player and player.valid then
-      for planet_name in pairs(by_planet) do
-        if PLANET_BY_NAME[planet_name] then
-          unlock_planet_discovery(player.force, planet_name)
-        end
-      end
-    end
-  end
 end)
 
 script.on_event(defines.events.on_pre_surface_deleted, function(event)
@@ -952,6 +1005,17 @@ script.on_event(defines.events.on_player_changed_surface, function(event)
   update_switcher_ui(player)
 end)
 
+script.on_event(defines.events.on_player_joined_game, function(event)
+  ensure_storage()
+  local player = game.get_player(event.player_index)
+  if not (player and player.valid) then return end
+  local force = restore_player_force(player)
+  if force and force.valid then
+    ensure_force_technologies(force)
+  end
+  update_switcher_ui(player)
+end)
+
 script.on_event(defines.events.on_player_respawned, function(event)
   ensure_storage()
   local player = game.get_player(event.player_index)
@@ -961,8 +1025,24 @@ script.on_event(defines.events.on_player_respawned, function(event)
   local surf = player.physical_surface
   if char and char.valid and surf and PLANET_BY_NAME[surf.name] then
     ptable(storage.player_engineers, player.index)[surf.name] = char
+    unlock_planet_discovery(player.force, surf.name)
   end
   update_switcher_ui(player)
+end)
+
+script.on_event(defines.events.on_technology_effects_reset, function(event)
+  ensure_storage()
+  if event.force and event.force.valid then
+    ensure_force_technologies(event.force)
+  end
+end)
+
+script.on_event(defines.events.on_research_reversed, function(event)
+  ensure_storage()
+  local tech = event.research
+  if tech and tech.valid and tech.force and tech.force.valid then
+    ensure_force_technologies(tech.force)
+  end
 end)
 
 -- Keep placed Linked Crashed Pods bound to the force's link_id and indestructible

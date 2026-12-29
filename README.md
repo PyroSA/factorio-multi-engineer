@@ -14,6 +14,7 @@ A Factorio 2.1 / Space Age mod that gives every player an independent engineer o
 - **Automatic parking:** Engineers left behind stay on your force to preserve research bonuses and inventory capacity. They are made indestructible and inoperable, and robot dispatch is disabled; nearby enemies may still approach them.
 - **Shared starting loadout:** Your current engineer's gear is copied to new engineers created on other planets.
 - **Live evolution tooltip:** Planet buttons show each surface's current evolution breakdown as a tooltip.
+- **Planet unlock recovery:** Required planet discovery technologies (and Fulgora's `ice-melting` technology/recipe) are automatically re-enabled after configuration changes, technology effect resets, joins, and respawns.
 - **Gleba warning:** Visiting Gleba for the first time requires confirmation because it starts Gleba's independent evolution timer.
 
 ## Rail World 3x Preset

@@ -1,5 +1,6 @@
 Version: 0.1.2
   Bugfixes:
+    - Re-unlock required planet discovery technologies (and both the `ice-melting` technology and recipe for Fulgora) on init, configuration changes (before pruning invalid engineers), player join, respawn, technology effect resets, and research reversals, checking registered engineers, physical surfaces, spawned linked pods, landing animations, and discovered Fulgora tech.
     - Keep parked engineers on the player's force to preserve research bonuses and inventory capacity, preventing force changes from spilling items. This loses the 'ignored' engineer benefit.
   Changes:
     - Documented the mod's main files in `AGENTS.md`.
