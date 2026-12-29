@@ -11,6 +11,8 @@ Version: 0.1.2
     - Re-unlock required planet discovery technologies (and both the `ice-melting` technology and recipe for Fulgora) on init, configuration changes (before pruning invalid engineers), player join, respawn, technology effect resets, and research reversals, checking registered engineers, physical surfaces, spawned linked pods, landing animations, and discovered Fulgora tech.
     - Keep parked engineers on the player's force to preserve research bonuses and inventory capacity, preventing force changes from spilling items. This loses the 'ignored' engineer benefit.
   Changes:
+    - Updated banner/thumbnail image.
+    - Replaced the linked crashed pod's chest visual with a larger crashed cargo-pod wreck sprite and 2x2 collision/selection boxes.
     - Clarified in `info.json` that the Rail World 3x preset scales time and pollution evolution to 1/3.
     - Documented the mod's main files in `AGENTS.md`.
     - Improved Factorio 2.1 compliance: added explicit `require("util")` and `data.raw` guards, moved the Rail World 3x preset to `data-final-fixes.lua` so modded resources are included, localized UI/tooltip/chat/command text, added `.valid` guards and storage pruning on configuration changes and surface deletion, moved tooltip refreshes to `on_nth_tick(60)` and removed periodic linked-pod surface scans from `on_tick`, dropped legacy `event.created_entity`, and used `game.create_random_generator()` for drop-pod smoke offsets.

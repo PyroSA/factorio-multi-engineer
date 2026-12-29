@@ -7,7 +7,7 @@ A Factorio 2.1 / Space Age mod that gives every player an independent engineer o
 ## Main Features
 - **Independent planet engineers:** Each player has a separate engineer for each planet origin (Nauvis, Vulcanus, Gleba, Fulgora, and Aquilo). Engineers stay bound to their character rather than their current surface, so manual travel keeps the same engineer and its origin.
 - **Instant switching:** Open the planet switcher with `Ctrl+Alt+E` or the character button on the shortcut bar.
-- **Linked crashed pod:** Every planet has a linked crashed-pod container with a shared inventory and circuit-network output.
+- **Linked crashed pod:** Every planet has a 2x2 linked crashed-pod container with a shared inventory and circuit-network output.
 
 ## Secondary Features
 - **First-landing pod animation:** New planets use a visible cargo-pod landing sequence.

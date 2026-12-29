@@ -30,29 +30,19 @@ local pod_entity = {
   corpse = "small-remnants",
   open_sound = sounds.metallic_chest_open,
   close_sound = sounds.metallic_chest_close,
-  collision_box = { { -0.35, -0.35 }, { 0.35, 0.35 } },
-  selection_box = { { -0.5, -0.5 }, { 0.5, 0.5 } },
+  collision_box = { { -0.7, -0.7 }, { 0.7, 0.7 } },
+  selection_box = { { -1, -1 }, { 1, 1 } },
   inventory_size = 48,
   inventory_type = "with_filters_and_bar",
   gui_mode = "admins",
   picture = {
     layers = {
       {
-        filename = "__base__/graphics/entity/crash-site-chests/crash-site-chest-1.png",
+        filename = "__base__/graphics/entity/cargo-pod/pod-corpse.png",
         priority = "extra-high",
-        width = 120,
-        height = 76,
-        shift = util.by_pixel(2, 8),
-        scale = 0.5
-      },
-      {
-        filename = "__base__/graphics/entity/crash-site-chests/crash-site-chest-1-shadow.png",
-        priority = "extra-high",
-        width = 210,
-        height = 128,
-        shift = util.by_pixel(-2, 3),
-        draw_as_shadow = true,
-        scale = 0.5
+        width = 266,
+        height = 252,
+        scale = 0.4
       }
     }
   },
