@@ -62,4 +62,4 @@ The script builds `multi-engineer-space-age_<version>.zip` in the Factorio mods 
 
 ## Modding Reference
 
-For Factorio 2.1 runtime, prototype, settings, and Lua library conventions used while maintaining this mod, see [factorio-2.1-cheatsheet.md](./factorio-2.1-cheatsheet.md).
+For Factorio 2.1 data lifecycle, runtime, prototype, settings, Lua library, and API delta conventions used while maintaining this mod, see [factorio-2.1-cheatsheet.md](./factorio-2.1-cheatsheet.md).
