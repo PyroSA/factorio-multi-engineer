@@ -8,7 +8,7 @@
 
 ## Key Files
 
-- `info.json`: Mod metadata, version (`0.1.1`), `factorio_version` (`"2.1"`), and dependencies (`base >= 2.1.0`, `space-age >= 2.1.0`).
+- `info.json`: Mod metadata, version, factorio version, and dependencies
 - `data.lua`: Defines the `me-toggle-switcher` custom input, the `me-linked-crashed-pod` linked-container entity/item, and cargo-pod drop-animation sprites.
 - `data-final-fixes.lua`: Builds the `me-rail-world-3x` map-gen preset after other mods finish adding resources (3x richness, 3x technology cost, 1/3 time and pollution evolution).
 - `control.lua`: Runtime logic for independent per-planet engineers, instant planet switching, parking/unparking, starting loadout snapshotting/cloning, defense-laser stashing, drop-pod landing animations, linked crashed pods, the `mod_gui` switcher UI, Gleba confirmation dialog, live evolution tooltips, and the `/me-snapshot-loadout` command.

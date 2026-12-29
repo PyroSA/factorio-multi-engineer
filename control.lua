@@ -52,6 +52,7 @@ local function ensure_storage()
   storage.saved_roboport_enabled  = storage.saved_roboport_enabled  or {}
   storage.gleba_confirmation_done = storage.gleba_confirmation_done or {}
   storage.respawn_origins         = storage.respawn_origins         or {}
+  storage.linked_pods_pending     = storage.linked_pods_pending     or {}
 end
 
 local function ptable(t, k)
@@ -110,10 +111,25 @@ local function restore_player_force(player)
   if not (player and player.valid) then return nil end
   local force = player.force
   if force == game.forces.neutral then
-    force = game.forces.player
+    local char = player.character or player.cutscene_character
+    local char_force = char and char.valid and char.force or nil
+    if not (char_force and char_force.valid and char_force ~= game.forces.neutral)
+      and storage.player_engineers and storage.player_engineers[player.index] then
+      for _, stored in pairs(storage.player_engineers[player.index]) do
+        if stored and stored.valid and stored.force and stored.force.valid
+          and stored.force ~= game.forces.neutral then
+          char_force = stored.force
+          break
+        end
+      end
+    end
+    if char_force and char_force.valid and char_force ~= game.forces.neutral then
+      force = char_force
+    else
+      force = game.forces.player
+    end
     if force and force.valid then
       player.force = force
-      local char = player.character or player.cutscene_character
       if char and char.valid and char.force == game.forces.neutral then
         char.force = force
       end
@@ -123,12 +139,22 @@ local function restore_player_force(player)
   return nil
 end
 
+local planet_sprite_cache = {}
 local function get_planet_sprite(planet_name)
+  local cached = planet_sprite_cache[planet_name]
+  if cached then return cached end
+  local sprite = "utility/questionmark"
   local sp1 = "space-location/" .. planet_name
-  if helpers.is_valid_sprite_path(sp1) then return sp1 end
-  local sp2 = "planet/" .. planet_name
-  if helpers.is_valid_sprite_path(sp2) then return sp2 end
-  return "utility/questionmark"
+  if helpers.is_valid_sprite_path(sp1) then
+    sprite = sp1
+  else
+    local sp2 = "planet/" .. planet_name
+    if helpers.is_valid_sprite_path(sp2) then
+      sprite = sp2
+    end
+  end
+  planet_sprite_cache[planet_name] = sprite
+  return sprite
 end
 
 local function get_evolution_tooltip(player, planet_name)
@@ -325,27 +351,82 @@ local function normalize_linked_pods()
   end
 end
 
+local function mark_existing_linked_pod(surface, force, key)
+  local pods = surface.find_entities_filtered({
+    name = "me-linked-crashed-pod",
+    force = force,
+    limit = 1
+  })
+  local pod = pods and pods[1]
+  if not (pod and pod.valid) then return false end
+  configure_linked_pod(pod)
+  storage.linked_pods_spawned[key] = true
+  storage.linked_pods_pending[key] = nil
+  return true
+end
+
+local function try_place_linked_pod(surface, force, origin, radius)
+  local pos = surface.find_non_colliding_position("me-linked-crashed-pod", origin, radius, 1)
+  if not pos then return false end
+  local ok, pod = pcall(function()
+    return surface.create_entity({
+      name = "me-linked-crashed-pod",
+      position = pos,
+      force = force,
+      raise_built = false
+    })
+  end)
+  if not (ok and pod and pod.valid) then return false end
+  configure_linked_pod(pod)
+  return true
+end
+
 local function spawn_linked_pod_on_surface(surface, force, near_pos)
   if not (surface and surface.valid and force and force.valid) then return end
   local key = force.name .. ":" .. surface.name
   if storage.linked_pods_spawned[key] then return end
+  if mark_existing_linked_pod(surface, force, key) then return end
 
   local origin = near_pos or { x = 0, y = 0 }
-  local pos = surface.find_non_colliding_position("me-linked-crashed-pod", origin, 24, 1)
-    or surface.find_non_colliding_position("me-linked-crashed-pod", origin, 48, 1)
-  if not pos then
-    log("Multi-Engineer: could not find space for linked pod on " .. surface.name .. "; will retry later.")
+  if try_place_linked_pod(surface, force, origin, 24)
+    or try_place_linked_pod(surface, force, origin, 48) then
+    storage.linked_pods_spawned[key] = true
+    storage.linked_pods_pending[key] = nil
     return
   end
-  local pod = surface.create_entity({
-    name = "me-linked-crashed-pod",
-    position = pos,
-    force = force,
-    raise_built = false
-  })
-  if pod and pod.valid then
-    configure_linked_pod(pod)
-    storage.linked_pods_spawned[key] = true
+
+  if not storage.linked_pods_pending[key] then
+    log("Multi-Engineer: could not find space for linked pod on " .. surface.name .. "; will retry later.")
+    storage.linked_pods_pending[key] = {
+      force_name = force.name,
+      surface_name = surface.name,
+      near_pos = { x = origin.x, y = origin.y },
+      attempts = 0
+    }
+  end
+end
+
+local LINKED_POD_MAX_RETRIES = 20
+local function retry_pending_linked_pods()
+  if not storage.linked_pods_pending then return end
+  for key, pending in pairs(storage.linked_pods_pending) do
+    local force = game.forces[pending.force_name]
+    local surface = game.surfaces[pending.surface_name]
+    if not (force and force.valid and surface and surface.valid)
+      or storage.linked_pods_spawned[key] then
+      storage.linked_pods_pending[key] = nil
+    elseif not mark_existing_linked_pod(surface, force, key) then
+      pending.attempts = (pending.attempts or 0) + 1
+      local origin = pending.near_pos or { x = 0, y = 0 }
+      local radius = math.min(48 + pending.attempts * 16, 256)
+      if try_place_linked_pod(surface, force, origin, radius) then
+        storage.linked_pods_spawned[key] = true
+        storage.linked_pods_pending[key] = nil
+      elseif pending.attempts >= LINKED_POD_MAX_RETRIES then
+        log("Multi-Engineer: giving up linked pod placement on " .. pending.surface_name .. " after retries.")
+        storage.linked_pods_pending[key] = nil
+      end
+    end
   end
 end
 
@@ -360,8 +441,6 @@ local function register_initial_character(player, char)
         storage.gleba_confirmation_done[force.name] = true
       end
     end
-  end
-  if pname == "nauvis" then
     spawn_linked_pod_on_surface(char.surface, player.force, char.position)
   end
 end
@@ -876,6 +955,46 @@ local function start_pod_landing(player, planet_name, surface, pos, force, previ
   })
 end
 
+local function cleanup_player_storage(player_index)
+  local anim = storage.landing_anims[player_index]
+  if anim then
+    cleanup_landing_rendering(anim)
+    storage.landing_anims[player_index] = nil
+  end
+
+  local engineers = storage.player_engineers[player_index]
+  if engineers then
+    local slots = {}
+    for slot_name in pairs(engineers) do
+      table.insert(slots, slot_name)
+    end
+    for _, slot_name in ipairs(slots) do
+      clear_engineer_slot(player_index, slot_name)
+    end
+  end
+  storage.player_engineers[player_index] = nil
+
+  local tags = storage.parked_tags[player_index]
+  if tags then
+    local slots = {}
+    for slot_name in pairs(tags) do
+      table.insert(slots, slot_name)
+    end
+    for _, slot_name in ipairs(slots) do
+      remove_parked_tag(player_index, slot_name)
+    end
+    storage.parked_tags[player_index] = nil
+  end
+
+  storage.saved_roboport_enabled[player_index] = nil
+  storage.stashed_defenses[player_index] = nil
+  storage.gui_open[player_index] = nil
+  storage.starting_loadouts[player_index] = nil
+  storage.awaiting_initial_loadout[player_index] = nil
+  storage.snapshot_due[player_index] = nil
+  storage.respawn_origins[player_index] = nil
+end
+
 local function close_gleba_confirmation(player)
   if not (player and player.valid) then return end
   local frame = player.gui.screen[GLEBA_CONFIRM_FRAME_NAME]
@@ -1137,6 +1256,40 @@ local function prune_invalid_storage()
       end
     end
   end
+
+  for key, pending in pairs(storage.linked_pods_pending) do
+    local force = game.forces[pending.force_name]
+    local surface = game.surfaces[pending.surface_name]
+    if not (force and force.valid and surface and surface.valid)
+      or storage.linked_pods_spawned[key] then
+      storage.linked_pods_pending[key] = nil
+    end
+  end
+
+  local player_indices = {}
+  local function mark_indices(t)
+    if t then
+      for pi in pairs(t) do
+        player_indices[pi] = true
+      end
+    end
+  end
+  mark_indices(storage.player_engineers)
+  mark_indices(storage.parked_tags)
+  mark_indices(storage.saved_roboport_enabled)
+  mark_indices(storage.stashed_defenses)
+  mark_indices(storage.gui_open)
+  mark_indices(storage.starting_loadouts)
+  mark_indices(storage.awaiting_initial_loadout)
+  mark_indices(storage.snapshot_due)
+  mark_indices(storage.respawn_origins)
+  mark_indices(storage.landing_anims)
+  for pi in pairs(player_indices) do
+    local player = game.get_player(pi)
+    if not (player and player.valid) then
+      cleanup_player_storage(pi)
+    end
+  end
 end
 
 script.on_configuration_changed(function()
@@ -1166,6 +1319,12 @@ script.on_event(defines.events.on_pre_surface_deleted, function(event)
     end
   end
 
+  for key, pending in pairs(storage.linked_pods_pending) do
+    if pending.surface_name == surface_name then
+      storage.linked_pods_pending[key] = nil
+    end
+  end
+
   for pi, by_planet in pairs(storage.player_engineers) do
     local to_clear = {}
     for slot_name, char in pairs(by_planet) do
@@ -1180,6 +1339,20 @@ script.on_event(defines.events.on_pre_surface_deleted, function(event)
     end
     for _, slot_name in ipairs(to_clear) do
       clear_engineer_slot(pi, slot_name)
+    end
+  end
+
+  for pi, by_slot in pairs(storage.saved_roboport_enabled) do
+    if by_slot[surface_name] then
+      by_slot[surface_name] = nil
+      if not next(by_slot) then storage.saved_roboport_enabled[pi] = nil end
+    end
+  end
+
+  for pi, by_slot in pairs(storage.stashed_defenses) do
+    if by_slot[surface_name] then
+      by_slot[surface_name] = nil
+      if not next(by_slot) then storage.stashed_defenses[pi] = nil end
     end
   end
 
@@ -1239,6 +1412,7 @@ script.on_event(defines.events.on_player_joined_game, function(event)
   if not (player and player.valid) then return end
   local force = restore_player_force(player)
   normalize_engineer_slots(player.index)
+  build_toggle_button(player)
   if force and force.valid then
     ensure_force_technologies(force)
   end
@@ -1277,13 +1451,7 @@ end)
 
 script.on_event(defines.events.on_player_removed, function(event)
   ensure_storage()
-  local pi = event.player_index
-  local anim = storage.landing_anims[pi]
-  if anim then
-    cleanup_landing_rendering(anim)
-    storage.landing_anims[pi] = nil
-  end
-  storage.respawn_origins[pi] = nil
+  cleanup_player_storage(event.player_index)
 end)
 
 script.on_event(defines.events.on_technology_effects_reset, function(event)
@@ -1305,7 +1473,15 @@ end)
 local function on_pod_built(event)
   local ent = event.entity
   if ent and ent.valid and ent.name == "me-linked-crashed-pod" then
+    ensure_storage()
     configure_linked_pod(ent)
+    local force = ent.force
+    local surface = ent.surface
+    if force and force.valid and surface and surface.valid then
+      local key = force.name .. ":" .. surface.name
+      storage.linked_pods_spawned[key] = true
+      storage.linked_pods_pending[key] = nil
+    end
   end
 end
 script.on_event(defines.events.on_built_entity, on_pod_built)
@@ -1370,6 +1546,10 @@ end)
 
 -- Tick handler: starting loadout snapshot & drop-pod animation
 script.on_event(defines.events.on_tick, function(event)
+  local has_snapshots = storage.snapshot_due and next(storage.snapshot_due) ~= nil
+  local has_landings = storage.landing_anims and next(storage.landing_anims) ~= nil
+  if not (has_snapshots or has_landings) then return end
+
   -- 1. Deferred initial loadout snapshot
   if storage.snapshot_due then
     for pi, due in pairs(storage.snapshot_due) do
@@ -1447,7 +1627,7 @@ end)
 
 -- In-place live evolution tooltips every 60 ticks
 script.on_nth_tick(60, function()
-  if not storage.gui_open then return end
+  if not (storage.gui_open and next(storage.gui_open)) then return end
   for pi, is_open in pairs(storage.gui_open) do
     if is_open then
       local player = game.get_player(pi)
@@ -1457,6 +1637,9 @@ script.on_nth_tick(60, function()
     end
   end
 end)
+
+-- Retry linked-pod placement that initially failed
+script.on_nth_tick(300, retry_pending_linked_pods)
 
 -- Cleanup on character death
 script.on_event(defines.events.on_entity_died, function(event)
@@ -1489,6 +1672,7 @@ end, { { filter = "type", type = "character" } })
 -- Chat command: manual loadout snapshot
 commands.add_command("me-snapshot-loadout", { "command-help.me-snapshot-loadout" }, function(cmd)
   ensure_storage()
+  if not cmd.player_index then return end
   local player = game.get_player(cmd.player_index)
   if not (player and player.valid and player.character and player.character.valid) then return end
   snapshot_loadout(player, player.character)

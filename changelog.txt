@@ -3,9 +3,15 @@ Version: 0.1.2
     - Lock engineers to their character and origin planet instead of their current surface, so manually travelling with an engineer keeps them selectable under their original planet and never overwrites an existing engineer on the destination.
     - Retain a dead engineer's origin when respawning and avoid overwriting an existing engineer parked on the respawn surface.
     - Prepare surfaces, spawn positions, and characters before parking the current engineer, and restore the previous engineer or retry landing when a switch or pod landing fails instead of leaving the player as a spectator.
+    - Track player-built linked pods, retry failed linked-pod placement with a widening search, and spawn the initial linked pod on any starting planet.
+    - Clean up all per-player engineer, chart-tag, defense-stash, roboport, loadout, GUI, and landing state when players are removed or pruned; surface deletion also clears pending pod placement and stale roboport/stash entries.
+    - Guard `/me-snapshot-loadout` against console invocation with no player.
+    - Restore neutral-force players using their character or engineer force when available before falling back to the `player` force.
+    - Rebuild the switcher button on player join, cache planet sprite lookups, and skip idle `on_tick` work.
     - Re-unlock required planet discovery technologies (and both the `ice-melting` technology and recipe for Fulgora) on init, configuration changes (before pruning invalid engineers), player join, respawn, technology effect resets, and research reversals, checking registered engineers, physical surfaces, spawned linked pods, landing animations, and discovered Fulgora tech.
     - Keep parked engineers on the player's force to preserve research bonuses and inventory capacity, preventing force changes from spilling items. This loses the 'ignored' engineer benefit.
   Changes:
+    - Clarified in `info.json` that the Rail World 3x preset scales time and pollution evolution to 1/3.
     - Documented the mod's main files in `AGENTS.md`.
     - Improved Factorio 2.1 compliance: added explicit `require("util")` and `data.raw` guards, moved the Rail World 3x preset to `data-final-fixes.lua` so modded resources are included, localized UI/tooltip/chat/command text, added `.valid` guards and storage pruning on configuration changes and surface deletion, moved tooltip refreshes to `on_nth_tick(60)` and removed periodic linked-pod surface scans from `on_tick`, dropped legacy `event.created_entity`, and used `game.create_random_generator()` for drop-pod smoke offsets.
     - Extended the Factorio 2.1 modding cheatsheet with official Lua environment/library rules, mod settings specs and localization, prototype/runtime global objects, feature flags, and 2.1 breaking changes (including the `LuaFluidBox` removal and `settings.get_player_settings` fix).

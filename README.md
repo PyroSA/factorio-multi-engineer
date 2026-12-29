@@ -17,6 +17,7 @@ A Factorio 2.1 / Space Age mod that gives every player an independent engineer o
 - **Planet unlock recovery:** Required planet discovery technologies (and Fulgora's `ice-melting` technology/recipe) are automatically re-enabled after configuration changes, technology effect resets, joins, and respawns.
 - **Gleba warning:** Visiting Gleba for the first time requires confirmation because it starts Gleba's independent evolution timer.
 - **Safe switching and respawns:** Manual travel never overwrites an existing engineer on the destination. Respawned engineers retain their dead engineer's origin, and failed switches or pod landings restore the previous engineer instead of leaving the player stuck as a spectator.
+- **Linked pod recovery:** Player-built linked pods are recognized, failed pod placement retries with a wider search, and the initial linked pod spawns on whichever planet you start on.
 
 ## Rail World 3x Preset
 
