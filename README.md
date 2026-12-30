@@ -16,7 +16,7 @@ A Factorio 2.1 / Space Age mod that gives every player an independent engineer o
 - **First-landing reveal sweep:** First landings, including the starting planet, reveal the map gradually outward from the landing site, one sector at a time.
 - **Automatic parking:** Engineers left behind stay on your force to preserve research bonuses and inventory capacity. They are made indestructible and inoperable, and robot dispatch is disabled; nearby enemies may still approach them.
 - **Shared starting loadout:** Your current engineer's gear is copied to new engineers created on other planets.
-- **Live evolution tooltip:** Planet buttons show each surface's current evolution breakdown as a tooltip.
+- **Live evolution tooltip:** Planet buttons show each surface's current evolution factor and each source's share, matching `/evolution`.
 - **Planet unlock recovery:** Required planet discovery technologies (and Fulgora's `ice-melting` technology/recipe) are automatically re-enabled after configuration changes, technology effect resets, joins, and respawns.
 - **Gleba warning:** Visiting Gleba for the first time requires confirmation because it starts Gleba's independent evolution timer.
 - **Safe switching and respawns:** Manual travel never overwrites an existing engineer on the destination. Respawned engineers retain their dead engineer's origin, and failed switches or pod landings restore the previous engineer instead of leaving the player stuck as a spectator.

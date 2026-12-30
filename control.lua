@@ -161,7 +161,7 @@ local function get_planet_sprite(planet_name)
   return sprite
 end
 
-local function get_evolution_tooltip(player, planet_name)
+local function get_evolution_tooltip(planet_name)
   if planet_name == "vulcanus" then
     return { "gui.me-enemies-vulcanus" }
   elseif planet_name == "fulgora" or planet_name == "aquilo" then
@@ -173,15 +173,21 @@ local function get_evolution_tooltip(player, planet_name)
     return { "gui.me-evolution-not-started" }
   end
 
-  local force = player.force
+  local force = game.forces.enemy
   if not (force and force.valid) then
     return { "gui.me-evolution-not-started" }
   end
 
-  local total = string.format("%.1f", force.get_evolution_factor(surface) * 100)
-  local t_pct = string.format("%.1f", force.get_evolution_factor_by_time(surface) * 100)
-  local p_pct = string.format("%.1f", force.get_evolution_factor_by_pollution(surface) * 100)
-  local s_pct = string.format("%.1f", force.get_evolution_factor_by_killing_spawners(surface) * 100)
+  local total_factor = force.get_evolution_factor(surface)
+  local function contribution_share(contribution)
+    if total_factor <= 0 then return "0" end
+    return string.format("%.0f", contribution / total_factor * 100)
+  end
+
+  local total = string.format("%.1f", total_factor * 100)
+  local t_pct = contribution_share(force.get_evolution_factor_by_time(surface))
+  local p_pct = contribution_share(force.get_evolution_factor_by_pollution(surface))
+  local s_pct = contribution_share(force.get_evolution_factor_by_killing_spawners(surface))
 
   if planet_name == "gleba" then
     return { "gui.me-evolution-gleba", total, t_pct, p_pct, s_pct }
@@ -779,7 +785,7 @@ local function update_switcher_ui(player)
     local loc_proto = prototypes.space_location[p.name]
     local loc_name = (loc_proto and loc_proto.localised_name) or p.label
     local caption = { "", "[img=" .. get_planet_sprite(p.name) .. "] ", loc_name }
-    local tooltip = get_evolution_tooltip(player, p.name)
+    local tooltip = get_evolution_tooltip(p.name)
     local toggled = (active_planet == p.name)
 
     if btn and btn.valid then
